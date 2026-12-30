@@ -55,6 +55,7 @@
   #refs { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
   #refs button { display:flex; align-items:center; gap:8px; width:100%; background:none; border:none; padding:3px 2px; font-size:13px; text-align:left; border-radius:4px; }
   #refs button:hover { background:#3a3a3a; }
+  #refs button[aria-pressed="true"] { background:#474747; box-shadow:inset 0 0 0 1px #999; }
   #refs i { width:18px; height:18px; border-radius:3px; flex:none; }
   #refs span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #refs em { font-style:normal; color:var(--dim); font-size:12px; }
@@ -486,14 +487,19 @@ const REFS = (WRAP
   : [["USC Gold", "#FFCC00"], ["Amber", "#FFBF00"], ["School bus", "#FFD800"], ["Saffron", "#F4C430"], ["Mustard", "#E1AD01"],
      ["Goldenrod", "#DAA520"], ["Banana", "#FFE135"], ["Canary", "#FFEF00"], ["Lemon", "#FFF44F"], ["Neon yellow", "#FFFF00"]])
   .map(([name, hx]) => ({ name, hex: hx, u: hexToU(hx) }));
+let picked = null; // the named colour currently marked in the 3D shape
 function renderRefs() {
   if (blobStale) buildBlob();
   $("fav").innerHTML = fav ? `<i style="background:${fav}"></i>Closest to what you starred <code>${fav}</code>` : "";
   const ul = $("refs"); ul.innerHTML = "";
   for (const r of REFS) {
     const v = verdict(r.u), li = document.createElement("li");
-    li.innerHTML = `<button title="Show ${r.name} on the map"><i style="background:${r.hex}"></i><span>${r.name}</span><em class="${v.yes ? "yes" : ""}">${v.text}</em></button>`;
-    li.firstChild.onclick = () => { $("L").value = r.u[2]; renderMap(); };
+    li.innerHTML = `<button title="Show ${r.name} in the 3D shape" aria-pressed="${picked === r.name}"><i style="background:${r.hex}"></i><span>${r.name}</span><em class="${v.yes ? "yes" : ""}">${v.text}</em></button>`;
+    li.firstChild.onclick = () => { // mark it in the 3D shape (click again to clear) and bring the slice to its lightness
+      picked = picked === r.name ? null : r.name;
+      if (picked) $("L").value = r.u[2];
+      renderMap();
+    };
     ul.appendChild(li);
   }
 }
@@ -590,6 +596,15 @@ function draw3d() {
     c3.globalAlpha = q[5]; c3.fillStyle = q[4]; c3.beginPath(); c3.arc(q[0], q[1], BOX * 0.0275 * q[3], 0, 7); c3.fill();
   }
   c3.globalAlpha = 1;
+  const mark = REFS.find(r => r.name === picked);
+  if (mark) { // the chosen named colour: its own ball with a dark ring, drawn over everything so it shows even deep inside
+    const q = proj(toP(mark.u)), rad = BOX * 0.046 * q[3];
+    c3.beginPath(); c3.arc(q[0], q[1], rad, 0, 7); c3.fillStyle = mark.hex; c3.fill();
+    c3.lineWidth = 9; c3.strokeStyle = "rgba(255,255,255,.85)"; c3.stroke(); c3.lineWidth = 5; c3.strokeStyle = "#111"; c3.stroke();
+    c3.font = "600 22px system-ui"; c3.textBaseline = "middle"; c3.textAlign = q[0] > CW * 0.65 ? "right" : "left";
+    const tx = q[0] + (q[0] > CW * 0.65 ? -1 : 1) * (rad + 14);
+    c3.lineWidth = 5; c3.strokeStyle = "rgba(255,255,255,.85)"; c3.strokeText(mark.name, tx, q[1]); c3.fillStyle = "#111"; c3.fillText(mark.name, tx, q[1]);
+  }
   c3.fillStyle = "#1a1a1a"; c3.font = "600 21px system-ui"; c3.textAlign = "center"; c3.textBaseline = "middle";
   const labels = WRAP ? [["light", [0, 0.56, 0]], ["dark", [0, -0.56, 0]]]
     : [["orange", [-h, -h, h]], ["green", [h, -h, h]], ["dark", [-h, -h, -h]], ["light", [-h, h, -h]], ["muted", [h, h, -h]], ["vivid", [h, h, h]]];
