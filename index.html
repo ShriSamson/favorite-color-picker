@@ -46,6 +46,8 @@
   .ay { position:absolute; left:8px; top:14px; bottom:30px; writing-mode:vertical-rl; transform:rotate(180deg); color:#1c1c1c; font-size:11px; display:flex; justify-content:space-between; }
   #light { display:flex; align-items:center; gap:10px; margin:12px 0 4px; font-size:13px; }
   #light input { flex:1; accent-color:#ddd; }
+  #pickyRow { display:flex; align-items:center; gap:10px; margin:4px 0; font-size:13px; }
+  #pickyRow input { flex:1; accent-color:#ddd; }
   #readout { font:12px ui-monospace, Menlo, monospace; color:var(--dim); min-height:18px; }
   .legend { display:flex; gap:14px; flex-wrap:wrap; color:var(--dim); font-size:12px; margin:8px 0 2px; }
   .legend svg { vertical-align:-3px; margin-right:4px; }
@@ -149,6 +151,11 @@
         <input id="L" type="range" min="0" max="1" step="0.01" value="0.7">
         <span id="Lval"></span><kbd>G</kbd><kbd>H</kbd>
       </div>
+      <div id="pickyRow" class="hidden">
+        <label for="P">Show my top</label>
+        <input id="P" type="range" min="3" max="30" step="1" value="10">
+        <span id="Pval"></span><kbd>L</kbd><kbd>O</kbd>
+      </div>
       <div id="sliceExtras" class="hidden">
       <div id="readout">Hover the map for a colour and its verdict.</div>
       <p class="hint" style="margin:8px 0 0">The dots are swatches you picked, placed where their colour sits on this map. Only those near this lightness are shown.</p>
@@ -173,10 +180,13 @@
 /* ---------- Colour space: OKLCH, with saturation as a share of the most vivid colour the screen can show ---------- */
 // Modes: the same picker over a different part of colour space. "all" covers every hue, and its hue axis wraps around.
 const MODES = {
-  all:    { id: 0, title: "My Colours", label: "All colours", noun: "colours", one: "colour", key: "my-colours-all-v1",
-            h: [0, 360],  wrap: true,  l: [0.25, 0.97], len: [0.05, 0.25, 0.20] },
+  all:    { id: 0, title: "My Colours", label: "All colours", noun: "colours", one: "colour", key: "my-colours-all-v2",
+            h: [0, 360],  wrap: true,  l: [0.25, 0.97], len: [0.05, 0.25, 0.20], rank: true },
   yellow: { id: 1, title: "My Yellow",  label: "Yellows",     noun: "yellows", one: "yellow", key: "my-yellow-v2",
-            h: [65, 125], wrap: false, l: [0.60, 0.97], len: [0.13, 0.22, 0.18] } };
+            h: [65, 125], wrap: false, l: [0.60, 0.97], len: [0.13, 0.22, 0.18], rank: false } };
+// rank: false asks "is this yours?" for every swatch and learns a yes/no boundary.
+// rank: true asks for your few favourites in each set and learns how much you like each colour compared with the
+// others; the boundary is then drawn around your top N%, set by one slider, so there is no threshold to hold in mind.
 function linkMode() { // a report link records which mode it was made in
   const m = location.hash.match(/^#r=([\w-]+)$/); if (!m) return null;
   try {
@@ -185,7 +195,7 @@ function linkMode() { // a report link records which mode it was made in
   } catch (e) { return null; }
 }
 let savedMode = null; try { savedMode = localStorage.getItem("my-colour-mode"); } catch (e) {}
-const MODE = linkMode() || (MODES[savedMode] ? savedMode : "all"), SP = MODES[MODE], WRAP = SP.wrap;
+const MODE = linkMode() || (MODES[savedMode] ? savedMode : "all"), SP = MODES[MODE], WRAP = SP.wrap, RANK = SP.rank, TOPK = 3;
 const H0 = SP.h[0], H1 = SP.h[1];   // hue range, degrees
 const S0 = 0.10, S1 = 1.0;          // saturation, relative to the sRGB gamut edge
 const L0 = SP.l[0], L1 = SP.l[1];   // lightness range
@@ -234,7 +244,8 @@ const NOISE = 0.15;              // tolerance for inconsistent answers
 const PRIOR = -0.5;              // unexplored colours lean "not mine"
 // ...and lean further that way at the very dark and very light ends, which few people pick as a favourite.
 // The curve is flat through the middle and one clear "mine" answer is enough to override it.
-const prior = u => PRIOR - 0.5 * (2 * u[2] - 1) ** 4;
+const BASE = RANK ? 0 : PRIOR;   // when ranking, an unexplored colour is simply average
+const prior = u => BASE - 0.5 * (2 * u[2] - 1) ** 4;
 const BAND = 0.84;               // |score| below this = between 20% and 80% likely mine
 
 function dist2(a, b) { // squared distance in length-scale units; hue goes the short way round when it wraps
@@ -244,7 +255,7 @@ function dist2(a, b) { // squared distance in length-scale units; hue goes the s
   return d;
 }
 const kern = (a, b) => Math.exp(-0.5 * dist2(a, b));
-let gp = { X: [], chol: [], alpha: [], beta: [], anyLove: false }, blobStale = true, dirty3 = true;
+let gp = { X: [], chol: [], alpha: [], beta: [], anyLove: false, anyPick: false, tau: 0 }, blobStale = true, dirty3 = true;
 function fit(answers) {
   const n = answers.length, X = answers.map(a => a.u), chol = [];
   for (let i = 0; i < n; i++) {
@@ -262,13 +273,33 @@ function fit(answers) {
     return out;
   };
   // alpha: mine vs not mine (the boundary). beta: starred vs everything else (the core inside it).
-  gp = { X, chol, alpha: solve(i => answers[i].y - prior(X[i])), beta: solve(i => (answers[i].love ? 1 : -1) - PRIOR),
-         anyLove: answers.some(a => a.love) };
-  blobStale = true;
+  // Targets. Yes/no: +1 or -1. Ranking: each set is centred on zero, so a favourite scores above its set's average
+  // and the rest slightly below it, whatever the set happened to contain.
+  const tgt = answers.map(a => a.y);
+  if (RANK) {
+    const n = {}, k = {};
+    for (const a of answers) { n[a.r] = (n[a.r] || 0) + 1; if (a.y > 0) k[a.r] = (k[a.r] || 0) + 1; }
+    answers.forEach((a, i) => { const kk = k[a.r] || 0; tgt[i] = a.y > 0 ? 2 * (n[a.r] - kk) / n[a.r] : -2 * kk / n[a.r]; });
+  }
+  gp = { X, chol, alpha: solve(i => tgt[i] - prior(X[i])), beta: solve(i => (answers[i].love ? 1 : -1) - PRIOR),
+         anyLove: answers.some(a => a.love), anyPick: answers.some(a => a.y > 0), tau: 0, mu0: null };
+  setTau();
+}
+// Ranking mode: move the boundary level so that it encloses your top N% of all colours (N is the pickiness slider).
+function setTau() {
+  gp.tau = 0; blobStale = true;
+  if (!RANK || !gp.anyPick) return;
+  if (!gp.mu0) {
+    gp.mu0 = new Float64Array(CELLS);
+    for (let i = 0; i < NH; i++) for (let j = 0; j < NS; j++) for (let k = 0; k < NL; k++)
+      gp.mu0[(i * NS + j) * NL + k] = predictMu([(i + 0.5) / NH, (j + 0.5) / NS, (k + 0.5) / NL]);
+  }
+  const sorted = Float64Array.from(gp.mu0).sort();
+  gp.tau = sorted[Math.min(CELLS - 1, Math.floor((1 - (state.picky || 10) / 100) * CELLS))];
 }
 function predict(u) {
   const n = gp.X.length, z = new Float64Array(n);
-  let mu = prior(u), lv = PRIOR, v = 1;
+  let mu = prior(u) - gp.tau, lv = PRIOR, v = 1;
   for (let i = 0; i < n; i++) {
     const k = kern(u, gp.X[i]);
     mu += k * gp.alpha[i]; lv += k * gp.beta[i];
@@ -292,7 +323,7 @@ const COLS = 4, ROWS = 3, PER = COLS * ROWS;
 const SWATCH_KEYS = ["e", "r", "u", "i",
                      "d", "f", "j", "k",
                      "c", "v", "m", ","];
-const fresh = () => ({ answers: [], rounds: 0, round: makeSeed() });
+const fresh = () => ({ answers: [], rounds: 0, round: makeSeed(), picky: 10 });
 let state = fresh(), reportMode = false;
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.round) state = s; } catch (e) {}
 const save = () => { if (reportMode) return; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
@@ -349,7 +380,9 @@ const $ = id => document.getElementById(id);
 
 function renderStage() {
   const grid = $("grid");
-  $("prompt").textContent = (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the " + SP.noun + " that are yours and star the ones you love. Leave the rest. None is a fine answer.";
+  $("prompt").textContent = RANK
+    ? (state.rounds ? "Set " + (state.rounds + 1) + ": choose" : "Choose") + " your " + TOPK + " favourites of these 12, and star any you love. There is no right number to like: just the best of this set."
+    : (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the " + SP.noun + " that are yours and star the ones you love. Leave the rest. None is a fine answer.";
   grid.innerHTML = "";
   state.round.forEach((p, i) => {
     const b = document.createElement("button"), key = SWATCH_KEYS[i] === "," ? "," : SWATCH_KEYS[i].toUpperCase();
@@ -369,12 +402,16 @@ function paint(i) {
   b.setAttribute("aria-pressed", p.on); b.classList.toggle("love", !!p.love);
   b.querySelector(".star").textContent = p.love ? "★" : "☆";
 }
+const full = p => RANK && !p.on && state.round.filter(q => q.on).length >= TOPK &&   // ranking: at most TOPK per set
+  (($("status").textContent = "You have chosen " + TOPK + ". Unpick one to swap it for another."), true);
 function toggle(i) {
-  const p = state.round[i]; p.on = !p.on; if (!p.on) p.love = false;
+  const p = state.round[i]; if (full(p)) return;
+  p.on = !p.on; if (!p.on) p.love = false;
   lastIdx = i; paint(i); save();
 }
 function toggleLove(i) { // starring a swatch also picks it
-  const p = state.round[i]; p.love = !p.love; if (p.love) p.on = true;
+  const p = state.round[i]; if (!p.love && full(p)) return;
+  p.love = !p.love; if (p.love) p.on = true;
   lastIdx = i; paint(i); save();
 }
 let lastDone = -1e9;
@@ -398,12 +435,13 @@ function renderStatus() {
   for (const u of PROBES) { const s = predict(u).score; if (Math.abs(s) < BAND) undecided++; else if (s > 0) mine++; }
   // Sharpness compares the unsure band to the region itself, so a small region can't look finished early.
   const sharp = mine + undecided ? mine / (mine + undecided) : 0;
-  const msg = !mine ? "Nothing is confidently yours yet. The sets keep covering the whole range to find where to look."
+  const msg = !mine ? RANK ? "Still finding out where your favourites sit. Keep choosing the best of each set." : "Nothing is confidently yours yet. The sets keep covering the whole range to find where to look."
             : sharp > 0.45 ? "The boundary is stable. Stop here, or keep going to sharpen it."
             : sharp > 0.25 ? "Getting close: the edge is roughed in and being tightened."
             : "Found your region; the sets now mix likely picks with colours on its edge.";
   $("status").innerHTML = `<div id="bar"><i style="width:${Math.round(100 * sharp)}%"></i></div>` +
-    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · ${(100 * mine / PROBES.length).toFixed(1)}% of all ${SP.noun} are yours<br>${msg}`;
+    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · ` +
+    (RANK ? `showing your top ${state.picky || 10}%` : `${(100 * mine / PROBES.length).toFixed(1)}% of all ${SP.noun} are yours`) + `<br>${msg}`;
 }
 
 /* ---------- Map ---------- */
@@ -444,6 +482,7 @@ function stroke(segs, color, width, dash) {
 function renderMap() {
   const z = sliceZ(); dirty3 = true;
   $("Lval").textContent = Math.round(100 * (L0 + z * (L1 - L0))) + "%";
+  $("P").value = state.picky || 10; $("Pval").textContent = (state.picky || 10) + "%";
   drawField(z);
   ctx.imageSmoothingEnabled = true; ctx.drawImage(field, 0, 0, W, W);
   if (state.answers.length) {
@@ -478,7 +517,9 @@ function renderMap() {
 const verdict = u => {
   if (!state.answers.length) return { text: "—", yes: false };
   const s = predict(u).score, p = Math.round(100 * phi(s));
-  return s > BAND ? { text: (gp.anyLove && coreMu(u) > 0 ? "★ " : "") + "mine " + p + "%", yes: true } : s < -BAND ? { text: "not mine", yes: false } : { text: "unsure " + p + "%", yes: false };
+  const star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
+  if (RANK) return s > BAND ? { text: star + "in your top " + (state.picky || 10) + "%", yes: true } : s < -BAND ? { text: "outside", yes: false } : { text: "on the edge", yes: false };
+  return s > BAND ? { text: star + "mine " + p + "%", yes: true } : s < -BAND ? { text: "not mine", yes: false } : { text: "unsure " + p + "%", yes: false };
 };
 
 const REFS = (WRAP
@@ -511,6 +552,14 @@ map.addEventListener("mousemove", e => {
 });
 map.addEventListener("mouseleave", () => { $("readout").textContent = "Hover the map for a colour and its verdict."; });
 $("L").addEventListener("input", renderMap);
+$("pickyRow").classList.toggle("hidden", !RANK);
+let repName = "";
+function setPicky(v) { // one slider decides how much of your preference counts as "yours"
+  state.picky = Math.min(30, Math.max(3, Math.round(v)));
+  setTau(); renderMap();
+  if (reportMode) renderReport(repName); else { renderStatus(); save(); }
+}
+$("P").addEventListener("input", () => setPicky(+$("P").value));
 
 function toggleMap() {
   const hide = !$("mapbody").classList.contains("hidden");
@@ -529,10 +578,10 @@ const voxCol = new Map();
 const toP = WRAP
   ? u => { const r = 0.06 + 0.44 * u[1], t = 2 * Math.PI * u[0]; return [r * Math.cos(t), u[2] - 0.5, r * Math.sin(t)]; }
   : u => [u[0] - 0.5, u[2] - 0.5, u[1] - 0.5];
-function predictMu(u) { let mu = prior(u); for (let i = 0; i < gp.X.length; i++) mu += kern(u, gp.X[i]) * gp.alpha[i]; return mu; }
+function predictMu(u) { let mu = prior(u) - gp.tau; for (let i = 0; i < gp.X.length; i++) mu += kern(u, gp.X[i]) * gp.alpha[i]; return mu; }
 // Positive only where a colour is both inside the boundary and close to ones you starred.
 function coreMu(u) {
-  let mu = prior(u), lv = PRIOR;
+  let mu = prior(u) - gp.tau, lv = PRIOR;
   for (let i = 0; i < gp.X.length; i++) { const k = kern(u, gp.X[i]); mu += k * gp.alpha[i]; lv += k * gp.beta[i]; }
   return Math.min(mu, lv);
 }
@@ -541,8 +590,9 @@ function buildBlob() { // every grid cell the model calls "mine", in its own col
   if (!state.answers.some(a => a.y > 0)) return;
   for (let i = 0; i < NH; i++) for (let j = 0; j < NS; j++) for (let k = 0; k < NL; k++) {
     const u = [(i + 0.5) / NH, (j + 0.5) / NS, (k + 0.5) / NL];
-    if (predictMu(u) <= 0) continue;
-    const key = (i * NS + j) * NL + k, c = gp.anyLove ? coreMu(u) : -1;
+    const key = (i * NS + j) * NL + k;
+    if ((gp.mu0 ? gp.mu0[key] - gp.tau : predictMu(u)) <= 0) continue;
+    const c = gp.anyLove ? coreMu(u) : -1;
     if (!voxCol.has(key)) voxCol.set(key, css(u));
     // Preference weight: how sure it is yours; once stars exist, colours you merely like sit near half strength
     // and the ones close to your stars go fully solid.
@@ -647,7 +697,7 @@ $("axL").textContent = WRAP ? "" : "orange"; $("axM").textContent = WRAP ? "hue 
 $("hint3d").textContent = (WRAP
   ? "Every colour sits somewhere in this drum: hue runs around it, vivid colours are at the rim, muted ones near the centre, and light is up. "
   : "Every yellow sits somewhere in this box. ")
-  + "Each ball is a " + SP.one + " you call yours. The more solid the ball, the stronger your preference; starred colours pull the solid part toward them. Drag to turn it.";
+  + (RANK ? "Each ball is one of your top colours, as set by the slider below." : "Each ball is a " + SP.one + " you call yours.") + " The more solid the ball, the stronger your preference; starred colours pull the solid part toward them. Drag to turn it.";
 for (const k of Object.keys(MODES)) {
   const b = document.createElement("button");
   b.textContent = MODES[k].label; b.setAttribute("aria-pressed", k === MODE);
@@ -663,19 +713,19 @@ $("reset").onclick = () => { if (confirm("Clear all " + SP.label.toLowerCase() +
 /* ---------- Report: the answers travel inside the link, so no server or account is needed ---------- */
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function encodeReport(name) { // version, mode, name, then 4 bytes per answer: hue, saturation, lightness, flags
-  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [2, SP.id, nm.length, ...nm];
+  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [3, SP.id, state.picky || 10, nm.length, ...nm];
   for (const a of state.answers) bytes.push(...a.u.map(v => Math.round(v * 255)), (a.y > 0 ? 1 : 0) | (a.love ? 2 : 0));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function decodeReport(str) {
   try {
     const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/")), b = Uint8Array.from(bin, c => c.charCodeAt(0));
-    const at = b[0] === 2 ? 2 : b[0] === 1 ? 1 : -1;   // version 1 links (yellow only) had no mode byte
+    const at = b[0] === 3 ? 3 : b[0] === 2 ? 2 : b[0] === 1 ? 1 : -1;   // v1: yellow only, no mode byte. v3 adds pickiness.
     if (at < 0 || (b.length - at - 1 - b[at]) % 4) return null;
     const name = new TextDecoder().decode(b.slice(at + 1, at + 1 + b[at])), answers = [];
     for (let i = at + 1 + b[at]; i < b.length; i += 4)
       answers.push({ u: [b[i] / 255, b[i + 1] / 255, b[i + 2] / 255], y: b[i + 3] & 1 ? 1 : -1, love: !!(b[i + 3] & 2), r: Math.floor(answers.length / PER) });
-    return { name, answers };
+    return { name, answers, picky: b[0] === 3 ? b[2] : 10 };
   } catch (e) { return null; }
 }
 let ownState = null, ownReport = false;
@@ -692,10 +742,11 @@ function syncReport() { // show the report when the address carries one, otherwi
     return;
   }
   if (!reportMode) ownState = state;
-  reportMode = true; state = { answers: d.answers, rounds: Math.ceil(d.answers.length / PER), round: [] };
+  reportMode = true; state = { answers: d.answers, rounds: Math.ceil(d.answers.length / PER), round: [], picky: d.picky };
   fit(state.answers); document.body.classList.add("report"); renderMap(); renderReport(d.name); window.scrollTo(0, 0);
 }
 function renderReport(name) {
+  repName = name;
   if (blobStale) buildBlob();
   const sureOnes = blob.filter(b => b.sure > 0.6), pool = sureOnes.length ? sureOnes : blob, hero = fav || topCol;
   if (!hero) { $("repBody").innerHTML = "<h3>No ${SP.noun} picked yet</h3><p class='sub'>This report has no colours in it.</p>"; return; }
@@ -722,12 +773,13 @@ function renderReport(name) {
   const link = location.href, local = /^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]))/.test(link);
   $("repBody").innerHTML = `
     <h3>${name ? esc(name) + "’s" : "My"} ${SP.noun === "colours" ? "colours" : SP.one}</h3>
-    <p class="sub">Mostly ${words.join(", ")} ${SP.noun}: ${(100 * blob.length / CELLS).toFixed(1)}% of all the ${SP.noun} there are.
-      Based on ${picked} picked and ${stars} starred out of ${state.answers.length} swatches.</p>
+    <p class="sub">${RANK ? `The top ${state.picky || 10}% of all ${SP.noun}, by preference: mostly ${words.join(", ")}.`
+                          : `Mostly ${words.join(", ")} ${SP.noun}: ${(100 * blob.length / CELLS).toFixed(1)}% of all the ${SP.noun} there are.`}
+      Based on ${picked} ${RANK ? "favourites" : "picked"} and ${stars} starred out of ${state.answers.length} swatches.</p>
     <div class="repstage">
       <div class="hero"><i style="background:${hero}"></i>
         <div><b>${fav ? "Favourite" : "Centre of the range"}</b><code>${hero}</code>
-        ${fav ? "The " + SP.one + " closest to the ones starred." : "No swatches were starred, so this is the " + SP.one + " most surely inside the boundary."}</div></div>
+        ${fav ? "The " + SP.one + " closest to the ones starred." : "No swatches were starred, so this is the " + SP.one + (RANK ? " the answers point to most strongly." : " most surely inside the boundary.")}</div></div>
       <div class="pal">${pal.map(b => `<div><i style="background:${b.col}"></i><code>${b.col}</code>${b.core ? " ★" : ""}</div>`).join("")}</div>
     </div>
     <div class="share">
@@ -757,6 +809,7 @@ document.addEventListener("keydown", e => {
   const take = () => { e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); };
   if (k === "g" || k === "h") { take(); $("L").value = Math.min(1, Math.max(0, sliceZ() + (k === "h" ? 0.05 : -0.05))); renderMap(); }
   else if (k === "y") { take(); setView(!show3d); }
+  else if (RANK && (k === "o" || k === "l")) { take(); setPicky((state.picky || 10) + (k === "o" ? 1 : -1)); }
   else if (k === "n") { take(); toggleMap(); }
   else if (reportMode) return;
   else if (i >= 0) { take(); toggle(i); }
