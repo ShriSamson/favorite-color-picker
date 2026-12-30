@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>My Yellow</title>
+<title>My Colours</title>
 <style>
   /* The interface is deliberately colourless: any accent colour would bias how the yellows look. */
   :root { --bg:#242424; --panel:#303030; --stage:#8c8c8c; --ink:#f0f0f0; --dim:#a8a8a8; --line:#484848; }
@@ -90,8 +90,9 @@
 </head>
 <body>
 <header>
-  <h1>My Yellow</h1>
-  <p>Pick your yellows from each set and the map draws the edge of the ones you like.</p>
+  <h1 id="h1">My Colours</h1>
+  <p id="sub"></p>
+  <div class="tabs" id="modes" style="margin:0"></div>
   <button class="quiet" id="toggleMap">Hide map<kbd>N</kbd></button>
   <button class="quiet" id="reset">Start over</button>
 </header>
@@ -133,13 +134,13 @@
       </div>
       <div id="view3d">
         <canvas id="cube" width="720" height="720"></canvas>
-        <p class="hint">Every yellow sits somewhere in this box. Each ball is a yellow you call yours. The more solid the ball, the stronger your preference; starred colours pull the solid part toward them. Drag to turn it.</p>
+        <p class="hint" id="hint3d"></p>
       </div>
       <div id="viewSlice" class="hidden">
       <div id="mapwrap">
         <div class="ay"><span>muted</span><span>saturation</span><span>vivid</span></div>
         <canvas id="map" width="720" height="720"></canvas>
-        <div class="ax"><span>orange</span><span>hue</span><span>green</span></div>
+        <div class="ax"><span id="axL"></span><span id="axM"></span><span id="axR"></span></div>
       </div>
       </div>
       <div id="light">
@@ -159,7 +160,7 @@
       </div>
       </div>
       <div id="fav"></div>
-      <h2 style="margin-top:16px">Named yellows</h2>
+      <h2 style="margin-top:16px" id="refsH"></h2>
       <ul id="refs"></ul>
     </div>
     <div id="maphidden" class="hidden">Map hidden so it can’t sway your answers. Press <kbd>N</kbd> to show it.</div>
@@ -169,9 +170,24 @@
 <script>
 "use strict";
 /* ---------- Colour space: OKLCH, with saturation as a share of the most vivid colour the screen can show ---------- */
-const H0 = 65, H1 = 125;      // hue: orange -> yellow-green
-const S0 = 0.10, S1 = 1.0;    // saturation, relative to the sRGB gamut edge
-const L0 = 0.60, L1 = 0.97;   // lightness
+// Modes: the same picker over a different part of colour space. "all" covers every hue, and its hue axis wraps around.
+const MODES = {
+  all:    { id: 0, title: "My Colours", label: "All colours", noun: "colours", one: "colour", key: "my-colours-all-v1",
+            h: [0, 360],  wrap: true,  l: [0.25, 0.97], len: [0.05, 0.25, 0.20] },
+  yellow: { id: 1, title: "My Yellow",  label: "Yellows",     noun: "yellows", one: "yellow", key: "my-yellow-v2",
+            h: [65, 125], wrap: false, l: [0.60, 0.97], len: [0.13, 0.22, 0.18] } };
+function linkMode() { // a report link records which mode it was made in
+  const m = location.hash.match(/^#r=([\w-]+)$/); if (!m) return null;
+  try {
+    const b = atob(m[1].slice(0, 4).replace(/-/g, "+").replace(/_/g, "/"));
+    return b.charCodeAt(0) === 1 ? "yellow" : Object.keys(MODES).find(k => MODES[k].id === b.charCodeAt(1)) || null;
+  } catch (e) { return null; }
+}
+let savedMode = null; try { savedMode = localStorage.getItem("my-colour-mode"); } catch (e) {}
+const MODE = linkMode() || (MODES[savedMode] ? savedMode : "all"), SP = MODES[MODE], WRAP = SP.wrap;
+const H0 = SP.h[0], H1 = SP.h[1];   // hue range, degrees
+const S0 = 0.10, S1 = 1.0;          // saturation, relative to the sRGB gamut edge
+const L0 = SP.l[0], L1 = SP.l[1];   // lightness range
 
 function oklchToLinear(L, C, hDeg) {
   const h = hDeg * Math.PI / 180, a = C * Math.cos(h), b = C * Math.sin(h);
@@ -212,7 +228,7 @@ function hexToU(hx) {
 }
 
 /* ---------- Model: Gaussian process over (hue, saturation, lightness) fitted to +1 / -1 answers ---------- */
-const LEN = [0.13, 0.22, 0.18];  // how far one answer generalises along each axis
+const LEN = SP.len;               // how far one answer generalises along each axis
 const NOISE = 0.15;              // tolerance for inconsistent answers
 const PRIOR = -0.5;              // unexplored colours lean "not mine"
 // ...and lean further that way at the very dark and very light ends, which few people pick as a favourite.
@@ -220,11 +236,13 @@ const PRIOR = -0.5;              // unexplored colours lean "not mine"
 const prior = u => PRIOR - 0.5 * (2 * u[2] - 1) ** 4;
 const BAND = 0.84;               // |score| below this = between 20% and 80% likely mine
 
-function kern(a, b) {
-  let d = 0;
-  for (let i = 0; i < 3; i++) { const t = (a[i] - b[i]) / LEN[i]; d += t * t; }
-  return Math.exp(-0.5 * d);
+function dist2(a, b) { // squared distance in length-scale units; hue goes the short way round when it wraps
+  let t = Math.abs(a[0] - b[0]); if (WRAP && t > 0.5) t = 1 - t;
+  t /= LEN[0]; let d = t * t;
+  for (let i = 1; i < 3; i++) { t = (a[i] - b[i]) / LEN[i]; d += t * t; }
+  return d;
 }
+const kern = (a, b) => Math.exp(-0.5 * dist2(a, b));
 let gp = { X: [], chol: [], alpha: [], beta: [], anyLove: false }, blobStale = true, dirty3 = true;
 function fit(answers) {
   const n = answers.length, X = answers.map(a => a.u), chol = [];
@@ -266,7 +284,7 @@ function phi(x) { // standard normal CDF
 }
 
 /* ---------- State ---------- */
-const KEY = "my-yellow-v2";
+const KEY = SP.key;
 const COLS = 4, ROWS = 3, PER = COLS * ROWS;
 // One key per swatch, laid out like the grid: left two columns under the left hand, right two under the right,
 // index and middle fingers only.
@@ -286,7 +304,9 @@ function layout(us) { // columns run orange -> green, each column lightest at th
 }
 function makeSeed() { // first set: spread across hue and lightness, mostly vivid, skipping the darkest and palest
   const us = [];
-  for (let i = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++)
+  if (WRAP) for (let i = 0; i < PER; i++)   // all hues: one swatch per twelfth of the wheel
+    us.push([(i + Math.random()) / PER, 0.6 + 0.4 * Math.random(), 0.2 + 0.6 * Math.random()]);
+  else for (let i = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++)
     us.push([(i + Math.random()) / COLS, 0.55 + 0.45 * Math.random(), 0.12 + 0.78 * (j + Math.random()) / ROWS]);
   return layout(us);
 }
@@ -304,7 +324,10 @@ const LIKELY = 5, JOY = 3;
 function pickBatch() {
   const cands = Array.from({ length: 600 }, () => [Math.random(), Math.random(), Math.random()]);
   for (const a of state.answers.filter(a => a.y > 0).slice(-30))        // extra candidates near colours already picked
-    for (let i = 0; i < 8; i++) cands.push(a.u.map((v, d) => Math.min(1, Math.max(0, v + gauss() * LEN[d]))));
+    for (let i = 0; i < 8; i++) cands.push(a.u.map((v, d) => {
+      const t = v + gauss() * LEN[d];
+      return d === 0 && WRAP ? ((t % 1) + 1) % 1 : Math.min(1, Math.max(0, t));
+    }));
   const preds = cands.map(predict), anyLikely = preds.some(p => p.score > 0.25), chosen = [];
   for (let slot = 0; slot < PER; slot++) {
     let best = 0, bestScore = -Infinity;
@@ -325,7 +348,7 @@ const $ = id => document.getElementById(id);
 
 function renderStage() {
   const grid = $("grid");
-  $("prompt").textContent = (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the yellows that are yours and star the ones you love. Leave the rest. None is a fine answer.";
+  $("prompt").textContent = (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the " + SP.noun + " that are yours and star the ones you love. Leave the rest. None is a fine answer.";
   grid.innerHTML = "";
   state.round.forEach((p, i) => {
     const b = document.createElement("button"), key = SWATCH_KEYS[i] === "," ? "," : SWATCH_KEYS[i].toUpperCase();
@@ -369,7 +392,7 @@ function undo() { // bring back the previous set with its picks
   fit(state.answers); save(); renderStage(); renderMap();
 }
 function renderStatus() {
-  if (!state.rounds) { $("status").textContent = "Each set shows 12 yellows. Later sets close in on your edge."; return; }
+  if (!state.rounds) { $("status").textContent = "Each set shows 12 " + SP.noun + ". Later sets close in on your edge."; return; }
   let undecided = 0, mine = 0;
   for (const u of PROBES) { const s = predict(u).score; if (Math.abs(s) < BAND) undecided++; else if (s > 0) mine++; }
   // Sharpness compares the unsure band to the region itself, so a small region can't look finished early.
@@ -379,7 +402,7 @@ function renderStatus() {
             : sharp > 0.25 ? "Getting close: the edge is roughed in and being tightened."
             : "Found your region; the sets now mix likely picks with colours on its edge.";
   $("status").innerHTML = `<div id="bar"><i style="width:${Math.round(100 * sharp)}%"></i></div>` +
-    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · ${(100 * mine / PROBES.length).toFixed(1)}% of all yellows are yours<br>${msg}`;
+    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · ${(100 * mine / PROBES.length).toFixed(1)}% of all ${SP.noun} are yours<br>${msg}`;
 }
 
 /* ---------- Map ---------- */
@@ -457,8 +480,11 @@ const verdict = u => {
   return s > BAND ? { text: (gp.anyLove && coreMu(u) > 0 ? "★ " : "") + "mine " + p + "%", yes: true } : s < -BAND ? { text: "not mine", yes: false } : { text: "unsure " + p + "%", yes: false };
 };
 
-const REFS = [["USC Gold", "#FFCC00"], ["Amber", "#FFBF00"], ["School bus", "#FFD800"], ["Saffron", "#F4C430"], ["Mustard", "#E1AD01"],
-  ["Goldenrod", "#DAA520"], ["Banana", "#FFE135"], ["Canary", "#FFEF00"], ["Lemon", "#FFF44F"], ["Neon yellow", "#FFFF00"]]
+const REFS = (WRAP
+  ? [["Crimson", "#DC143C"], ["Tomato", "#FF6347"], ["Orange", "#FFA500"], ["Gold", "#FFD700"], ["Olive", "#808000"], ["Forest green", "#228B22"],
+     ["Teal", "#008080"], ["Sky blue", "#87CEEB"], ["Royal blue", "#4169E1"], ["Navy", "#000080"], ["Purple", "#800080"], ["Hot pink", "#FF69B4"]]
+  : [["USC Gold", "#FFCC00"], ["Amber", "#FFBF00"], ["School bus", "#FFD800"], ["Saffron", "#F4C430"], ["Mustard", "#E1AD01"],
+     ["Goldenrod", "#DAA520"], ["Banana", "#FFE135"], ["Canary", "#FFEF00"], ["Lemon", "#FFF44F"], ["Neon yellow", "#FFFF00"]])
   .map(([name, hx]) => ({ name, hex: hx, u: hexToU(hx) }));
 function renderRefs() {
   if (blobStale) buildBlob();
@@ -487,10 +513,16 @@ function toggleMap() {
 }
 $("toggleMap").onclick = toggleMap;
 
-/* ---------- 3D shape: hue across, lightness up, saturation in depth ---------- */
-const cube = $("cube"), c3 = cube.getContext("2d"), N3 = 24, CW = cube.width, BOX = 390;
+/* ---------- 3D shape ----------
+   One hue family: a box with hue across, lightness up, saturation in depth.
+   All colours: a drum with hue running around it, saturation from centre to rim, lightness up. */
+const cube = $("cube"), c3 = cube.getContext("2d"), CW = cube.width, BOX = 390;
+const NH = WRAP ? 48 : 24, NS = WRAP ? 12 : 24, NL = 24, CELLS = NH * NS * NL;
 let yaw = -0.6, pitch = 0.32, spin = true, dragging = null, show3d = true, blob = [], fav = null, topCol = null;
-const voxCol = new Map(), toP = u => [u[0] - 0.5, u[2] - 0.5, u[1] - 0.5];
+const voxCol = new Map();
+const toP = WRAP
+  ? u => { const r = 0.06 + 0.44 * u[1], t = 2 * Math.PI * u[0]; return [r * Math.cos(t), u[2] - 0.5, r * Math.sin(t)]; }
+  : u => [u[0] - 0.5, u[2] - 0.5, u[1] - 0.5];
 function predictMu(u) { let mu = prior(u); for (let i = 0; i < gp.X.length; i++) mu += kern(u, gp.X[i]) * gp.alpha[i]; return mu; }
 // Positive only where a colour is both inside the boundary and close to ones you starred.
 function coreMu(u) {
@@ -501,10 +533,10 @@ function coreMu(u) {
 function buildBlob() { // every grid cell the model calls "mine", in its own colour
   blob = []; blobStale = false; fav = null; topCol = null; let favScore = -Infinity, topScore = -Infinity;
   if (!state.answers.some(a => a.y > 0)) return;
-  for (let i = 0; i < N3; i++) for (let j = 0; j < N3; j++) for (let k = 0; k < N3; k++) {
-    const u = [(i + 0.5) / N3, (j + 0.5) / N3, (k + 0.5) / N3];
+  for (let i = 0; i < NH; i++) for (let j = 0; j < NS; j++) for (let k = 0; k < NL; k++) {
+    const u = [(i + 0.5) / NH, (j + 0.5) / NS, (k + 0.5) / NL];
     if (predictMu(u) <= 0) continue;
-    const key = (i * N3 + j) * N3 + k, c = gp.anyLove ? coreMu(u) : -1;
+    const key = (i * NS + j) * NL + k, c = gp.anyLove ? coreMu(u) : -1;
     if (!voxCol.has(key)) voxCol.set(key, css(u));
     // Preference weight: how sure it is yours; once stars exist, colours you merely like sit near half strength
     // and the ones close to your stars go fully solid.
@@ -514,8 +546,13 @@ function buildBlob() { // every grid cell the model calls "mine", in its own col
     if (gp.anyLove && c > favScore) { favScore = c; fav = voxCol.get(key); }
   }
 }
-const WALLS = []; // the six faces of the box, as dots in their true colours
-for (let ax = 0; ax < 3; ax++) for (const side of [0, 1]) {
+const WALLS = []; // the outside of the shape as dots in their true colours: the drum's rim, or the six faces of the box
+if (WRAP) for (let m = 0; m < 44; m++) {
+  const pts = [], M = 14;
+  for (let n = 0; n < M; n++) { const u = [(m + 0.5) / 44, 1, (n + 0.5) / M]; pts.push({ p: toP(u), col: css(u) }); }
+  WALLS.push({ centre: toP([(m + 0.5) / 44, 1, 0.5]), pts });
+}
+else for (let ax = 0; ax < 3; ax++) for (const side of [0, 1]) {
   const pts = [], M = 14, c = [0.5, 0.5, 0.5]; c[ax] = side;
   for (let m = 0; m < M; m++) for (let n = 0; n < M; n++) {
     const u = [0, 0, 0]; u[ax] = side; u[(ax + 1) % 3] = (m + 0.5) / M; u[(ax + 2) % 3] = (n + 0.5) / M;
@@ -541,19 +578,22 @@ function draw3d() {
     const q = proj(d.p); c3.fillStyle = d.col; c3.beginPath(); c3.arc(q[0], q[1], 9 * q[3], 0, 7); c3.fill();
   }
   c3.globalAlpha = 1; c3.strokeStyle = "rgba(17,17,17,.4)"; c3.lineWidth = 1.5; c3.setLineDash([]);
-  const h = 0.5;
-  for (const y of [-h, h]) path3([[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h]], true);
-  for (const [x, z] of [[-h, -h], [h, -h], [h, h], [-h, h]]) path3([[x, -h, z], [x, h, z]]);
+  const h = 0.5, ring = y => Array.from({ length: 60 }, (_, i) => [h * Math.cos(i * Math.PI / 30), y, h * Math.sin(i * Math.PI / 30)]);
+  const level = y => WRAP ? ring(y) : [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h]];
+  for (const y of [-h, h]) path3(level(y), true);
+  if (!WRAP) for (const [x, z] of [[-h, -h], [h, -h], [h, h], [-h, h]]) path3([[x, -h, z], [x, h, z]]);
   const ly = sliceZ() - 0.5;                              // the plane the Slice tab shows
   c3.strokeStyle = "rgba(255,255,255,.9)"; c3.lineWidth = 2; c3.setLineDash([9, 7]);
-  path3([[-h, ly, -h], [h, ly, -h], [h, ly, h], [-h, ly, h]], true); c3.setLineDash([]);
+  path3(level(ly), true); c3.setLineDash([]);
   const pts = blob.map(b => { const q = proj(b.p); return [q[0], q[1], q[2], q[3], b.col, b.op]; }).sort((a, b) => b[2] - a[2]);
   for (const q of pts) { // one ball per colour, no outline; the more solid the ball, the stronger the preference
-    c3.globalAlpha = q[5]; c3.fillStyle = q[4]; c3.beginPath(); c3.arc(q[0], q[1], BOX / N3 * 0.66 * q[3], 0, 7); c3.fill();
+    c3.globalAlpha = q[5]; c3.fillStyle = q[4]; c3.beginPath(); c3.arc(q[0], q[1], BOX * 0.0275 * q[3], 0, 7); c3.fill();
   }
   c3.globalAlpha = 1;
   c3.fillStyle = "#1a1a1a"; c3.font = "600 21px system-ui"; c3.textAlign = "center"; c3.textBaseline = "middle";
-  for (const [t, p] of [["orange", [-h, -h, h]], ["green", [h, -h, h]], ["dark", [-h, -h, -h]], ["light", [-h, h, -h]], ["muted", [h, h, -h]], ["vivid", [h, h, h]]]) {
+  const labels = WRAP ? [["light", [0, 0.56, 0]], ["dark", [0, -0.56, 0]]]
+    : [["orange", [-h, -h, h]], ["green", [h, -h, h]], ["dark", [-h, -h, -h]], ["light", [-h, h, -h]], ["muted", [h, h, -h]], ["vivid", [h, h, h]]];
+  for (const [t, p] of labels) {
     const q = proj(p.map(v => v * 1.16)); c3.fillText(t, Math.min(CW - 40, Math.max(40, q[0])), Math.min(CW - 14, Math.max(14, q[1])));
   }
   if (!blob.length) { c3.font = "22px system-ui"; c3.fillText("Your shape appears once some colours are yours.", CW / 2, CW / 2); }
@@ -584,21 +624,41 @@ function setView(threeD) {
   $("tab3d").setAttribute("aria-pressed", threeD); $("tabSlice").setAttribute("aria-pressed", !threeD);
 }
 $("tab3d").onclick = () => setView(true); $("tabSlice").onclick = () => setView(false);
-$("reset").onclick = () => { if (confirm("Clear all answers and start over?")) { state = fresh(); fit([]); save(); renderStage(); renderMap(); } };
+// Wording and mode switch
+document.title = SP.title; $("h1").textContent = SP.title;
+$("sub").textContent = "Pick your " + SP.noun + " from each set and the map draws the edge of the ones you like.";
+$("refsH").textContent = "Named " + SP.noun;
+$("axL").textContent = WRAP ? "" : "orange"; $("axM").textContent = WRAP ? "hue (the left and right edges join up)" : "hue"; $("axR").textContent = WRAP ? "" : "green";
+$("hint3d").textContent = (WRAP
+  ? "Every colour sits somewhere in this drum: hue runs around it, vivid colours are at the rim, muted ones near the centre, and light is up. "
+  : "Every yellow sits somewhere in this box. ")
+  + "Each ball is a " + SP.one + " you call yours. The more solid the ball, the stronger your preference; starred colours pull the solid part toward them. Drag to turn it.";
+for (const k of Object.keys(MODES)) {
+  const b = document.createElement("button");
+  b.textContent = MODES[k].label; b.setAttribute("aria-pressed", k === MODE);
+  b.onclick = () => { // each mode keeps its own saved answers
+    if (k === MODE && !reportMode) return;
+    try { localStorage.setItem("my-colour-mode", k); } catch (e) {}
+    history.replaceState(null, "", location.pathname + location.search); location.reload();
+  };
+  $("modes").appendChild(b);
+}
+$("reset").onclick = () => { if (confirm("Clear all " + SP.label.toLowerCase() + " answers and start over?")) { state = fresh(); fit([]); save(); renderStage(); renderMap(); } };
 
 /* ---------- Report: the answers travel inside the link, so no server or account is needed ---------- */
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-function encodeReport(name) { // version, name, then 4 bytes per answer: hue, saturation, lightness, flags
-  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [1, nm.length, ...nm];
+function encodeReport(name) { // version, mode, name, then 4 bytes per answer: hue, saturation, lightness, flags
+  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [2, SP.id, nm.length, ...nm];
   for (const a of state.answers) bytes.push(...a.u.map(v => Math.round(v * 255)), (a.y > 0 ? 1 : 0) | (a.love ? 2 : 0));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function decodeReport(str) {
   try {
     const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/")), b = Uint8Array.from(bin, c => c.charCodeAt(0));
-    if (b[0] !== 1 || (b.length - 2 - b[1]) % 4) return null;
-    const name = new TextDecoder().decode(b.slice(2, 2 + b[1])), answers = [];
-    for (let i = 2 + b[1]; i < b.length; i += 4)
+    const at = b[0] === 2 ? 2 : b[0] === 1 ? 1 : -1;   // version 1 links (yellow only) had no mode byte
+    if (at < 0 || (b.length - at - 1 - b[at]) % 4) return null;
+    const name = new TextDecoder().decode(b.slice(at + 1, at + 1 + b[at])), answers = [];
+    for (let i = at + 1 + b[at]; i < b.length; i += 4)
       answers.push({ u: [b[i] / 255, b[i + 1] / 255, b[i + 2] / 255], y: b[i + 3] & 1 ? 1 : -1, love: !!(b[i + 3] & 2), r: Math.floor(answers.length / PER) });
     return { name, answers };
   } catch (e) { return null; }
@@ -606,13 +666,14 @@ function decodeReport(str) {
 let ownState = null, ownReport = false;
 function createReport() {
   if (state.round.some(p => p.on)) { lastDone = -1e9; finishRound(); }   // count picks made in the set on screen
-  if (!state.answers.some(a => a.y > 0)) { $("doneMsg").textContent = "Pick at least one yellow and press Continue first, so there is something to report."; return; }
+  if (!state.answers.some(a => a.y > 0)) { $("doneMsg").textContent = "Pick at least one " + SP.one + " and press Continue first, so there is something to report."; return; }
   ownReport = true; location.hash = "r=" + encodeReport($("who").value.trim());
 }
 function syncReport() { // show the report when the address carries one, otherwise the picker
+  const lm = linkMode(); if (lm && lm !== MODE) { location.reload(); return; }   // a link from the other mode: start in that mode
   const m = location.hash.match(/^#r=([\w-]+)$/), d = m && decodeReport(m[1]);
   if (!d) {
-    if (reportMode) { reportMode = false; state = ownState; fit(state.answers); document.body.classList.remove("report"); renderStage(); renderMap(); }
+    if (reportMode) { reportMode = false; state = ownState; try { localStorage.setItem("my-colour-mode", MODE); } catch (e) {} fit(state.answers); document.body.classList.remove("report"); renderStage(); renderMap(); }
     return;
   }
   if (!reportMode) ownState = state;
@@ -622,9 +683,9 @@ function syncReport() { // show the report when the address carries one, otherwi
 function renderReport(name) {
   if (blobStale) buildBlob();
   const sureOnes = blob.filter(b => b.sure > 0.6), pool = sureOnes.length ? sureOnes : blob, hero = fav || topCol;
-  if (!hero) { $("repBody").innerHTML = "<h3>No yellows picked yet</h3><p class='sub'>This report has no colours in it.</p>"; return; }
+  if (!hero) { $("repBody").innerHTML = "<h3>No ${SP.noun} picked yet</h3><p class='sub'>This report has no colours in it.</p>"; return; }
   // Palette: up to 8 of your yellows chosen to be as different from each other as possible, ordered orange to green.
-  const dist = (a, b) => a.u.reduce((t, v, d) => t + ((v - b.u[d]) / LEN[d]) ** 2, 0);
+  const dist = (a, b) => dist2(a.u, b.u);
   const pal = [pool.find(b => b.col === hero) || pool[0]];
   while (pal.length < Math.min(8, pool.length)) {
     let best = null, bd = -1;
@@ -632,19 +693,26 @@ function renderReport(name) {
     if (bd <= 0) break; pal.push(best);
   }
   pal.sort((a, b) => a.u[0] - b.u[0] || b.u[2] - a.u[2]);
-  const mean = d => pool.reduce((t, b) => t + b.u[d], 0) / pool.length, hue = H0 + mean(0) * (H1 - H0);
-  const words = [hue < 80 ? "orange-leaning" : hue < 95 ? "golden" : hue < 113 ? "lemon" : "green-leaning",
-                 mean(1) > 0.72 ? "vivid" : mean(1) > 0.42 ? "soft" : "muted", mean(2) < 0.33 ? "deep" : mean(2) < 0.7 ? "medium-light" : "light"];
+  const mean = d => pool.reduce((t, b) => t + b.u[d], 0) / pool.length, hue = H0 + mean(0) * (H1 - H0), light = L0 + mean(2) * (L1 - L0);
+  let hueWord;
+  if (WRAP) { // name the hue families that hold at least 15% of your colours, biggest first
+    const FAM = [[15, "red"], [45, "orange"], [80, "yellow"], [115, "green"], [170, "teal"], [220, "blue"], [280, "purple"], [320, "pink"]], n = {};
+    for (const b of pool) { const hd = b.u[0] * 360, f = (FAM.filter(x => x[0] <= hd).pop() || FAM[7])[1]; n[f] = (n[f] || 0) + 1; }
+    const top3 = Object.keys(n).filter(f => n[f] >= 0.15 * pool.length).sort((a, b) => n[b] - n[a]).slice(0, 3);
+    hueWord = top3.length ? top3.join(" and ") : "mixed";
+  } else hueWord = hue < 80 ? "orange-leaning" : hue < 95 ? "golden" : hue < 113 ? "lemon" : "green-leaning";
+  const words = [hueWord, mean(1) > 0.72 ? "vivid" : mean(1) > 0.42 ? "soft" : "muted",
+                 WRAP ? (light < 0.5 ? "deep" : light < 0.75 ? "medium" : "light") : (mean(2) < 0.33 ? "deep" : mean(2) < 0.7 ? "medium-light" : "light")];
   const stars = state.answers.filter(a => a.love).length, picked = state.answers.filter(a => a.y > 0).length;
   const link = location.href, local = /^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]))/.test(link);
   $("repBody").innerHTML = `
-    <h3>${name ? esc(name) + "’s" : "My"} yellow</h3>
-    <p class="sub">Mostly ${words.join(", ")} yellows: ${(100 * blob.length / N3 ** 3).toFixed(1)}% of all the yellows there are.
+    <h3>${name ? esc(name) + "’s" : "My"} ${SP.noun === "colours" ? "colours" : SP.one}</h3>
+    <p class="sub">Mostly ${words.join(", ")} ${SP.noun}: ${(100 * blob.length / CELLS).toFixed(1)}% of all the ${SP.noun} there are.
       Based on ${picked} picked and ${stars} starred out of ${state.answers.length} swatches.</p>
     <div class="repstage">
       <div class="hero"><i style="background:${hero}"></i>
         <div><b>${fav ? "Favourite" : "Centre of the range"}</b><code>${hero}</code>
-        ${fav ? "The yellow closest to the ones starred." : "No swatches were starred, so this is the yellow most surely inside the boundary."}</div></div>
+        ${fav ? "The " + SP.one + " closest to the ones starred." : "No swatches were starred, so this is the " + SP.one + " most surely inside the boundary."}</div></div>
       <div class="pal">${pal.map(b => `<div><i style="background:${b.col}"></i><code>${b.col}</code>${b.core ? " ★" : ""}</div>`).join("")}</div>
     </div>
     <div class="share">
