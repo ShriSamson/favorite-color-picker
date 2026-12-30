@@ -185,7 +185,7 @@ const MODES = {
   yellow: { id: 1, title: "My Yellow",  label: "Yellows",     noun: "yellows", one: "yellow", key: "my-yellow-v2",
             h: [65, 125], wrap: false, l: [0.60, 0.97], len: [0.13, 0.22, 0.18], rank: false } };
 // rank: false asks "is this yours?" for every swatch and learns a yes/no boundary.
-// rank: true asks for your few favourites in each set and learns how much you like each colour compared with the
+// rank: true asks for your favourites in each set (at least TOPK, more if you like) and learns how much you like each colour compared with the
 // others; the boundary is then drawn around your top N%, set by one slider, so there is no threshold to hold in mind.
 function linkMode() { // a report link records which mode it was made in
   const m = location.hash.match(/^#r=([\w-]+)$/); if (!m) return null;
@@ -381,7 +381,7 @@ const $ = id => document.getElementById(id);
 function renderStage() {
   const grid = $("grid");
   $("prompt").textContent = RANK
-    ? (state.rounds ? "Set " + (state.rounds + 1) + ": choose" : "Choose") + " your " + TOPK + " favourites of these 12, and star any you love. There is no right number to like: just the best of this set."
+    ? (state.rounds ? "Set " + (state.rounds + 1) + ": choose" : "Choose") + " at least " + TOPK + " favourites of these 12, and star any you love. Pick more wherever the set has a natural break."
     : (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the " + SP.noun + " that are yours and star the ones you love. Leave the rest. None is a fine answer.";
   grid.innerHTML = "";
   state.round.forEach((p, i) => {
@@ -402,21 +402,21 @@ function paint(i) {
   b.setAttribute("aria-pressed", p.on); b.classList.toggle("love", !!p.love);
   b.querySelector(".star").textContent = p.love ? "★" : "☆";
 }
-const full = p => RANK && !p.on && state.round.filter(q => q.on).length >= TOPK &&   // ranking: at most TOPK per set
-  (($("status").textContent = "You have chosen " + TOPK + ". Unpick one to swap it for another."), true);
 function toggle(i) {
-  const p = state.round[i]; if (full(p)) return;
-  p.on = !p.on; if (!p.on) p.love = false;
+  const p = state.round[i]; p.on = !p.on; if (!p.on) p.love = false;
   lastIdx = i; paint(i); save();
 }
 function toggleLove(i) { // starring a swatch also picks it
-  const p = state.round[i]; if (!p.love && full(p)) return;
-  p.love = !p.love; if (p.love) p.on = true;
+  const p = state.round[i]; p.love = !p.love; if (p.love) p.on = true;
   lastIdx = i; paint(i); save();
 }
 let lastDone = -1e9;
 function finishRound() {
-  const now = performance.now(); if (now - lastDone < 300) return; lastDone = now;   // ignore a doubled key or click
+  const now = performance.now(); if (now - lastDone < 300) return;   // ignore a doubled key or click
+  if (RANK && state.round.filter(p => p.on).length < TOPK) {        // ranking needs at least TOPK favourites per set
+    $("status").textContent = "Choose at least " + TOPK + " before continuing. Pick more if more of them stand out."; return;
+  }
+  lastDone = now;
   state.round.forEach(p => state.answers.push({ u: p.u, y: p.on ? 1 : -1, love: !!p.love, r: state.rounds }));
   lastIdx = null;
   state.rounds++; fit(state.answers); state.round = pickBatch(); save(); renderStage(); renderMap();
@@ -730,7 +730,7 @@ function decodeReport(str) {
 }
 let ownState = null, ownReport = false;
 function createReport() {
-  if (state.round.some(p => p.on)) { lastDone = -1e9; finishRound(); }   // count picks made in the set on screen
+  if (state.round.filter(p => p.on).length >= (RANK ? TOPK : 1)) { lastDone = -1e9; finishRound(); }   // count a finished set that is still on screen
   if (!state.answers.some(a => a.y > 0)) { $("doneMsg").textContent = "Pick at least one " + SP.one + " and press Continue first, so there is something to report."; return; }
   ownReport = true; location.hash = "r=" + encodeReport($("who").value.trim());
 }
