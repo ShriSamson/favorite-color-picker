@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My Colours</title>
 <style>
-  /* The interface is deliberately colourless: any accent colour would bias how the yellows look. */
+  /* The interface is deliberately colourless: any accent colour would bias how the swatches look. */
   :root { --bg:#242424; --panel:#303030; --stage:#8c8c8c; --ink:#f0f0f0; --dim:#a8a8a8; --line:#484848; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; }
   body { background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { display:flex; align-items:baseline; gap:16px; padding:14px 22px; border-bottom:1px solid var(--line); }
+  header { display:flex; align-items:baseline; gap:10px 16px; padding:14px 22px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  #modes { flex-wrap:wrap; }
+  #modes kbd { margin-left:5px; padding:0 4px; font-size:10px; }
+  #modes button[aria-pressed="true"] kbd { background:#cfcfcf; color:#333; border-color:#999; }
   h1 { font-size:17px; margin:0; font-weight:650; letter-spacing:.01em; }
   header p { margin:0; color:var(--dim); font-size:13px; flex:1; }
   button { font:inherit; color:var(--ink); background:#3d3d3d; border:1px solid #5a5a5a; border-radius:8px; padding:8px 14px; cursor:pointer; }
@@ -151,7 +154,7 @@
         <input id="L" type="range" min="0" max="1" step="0.01" value="0.7">
         <span id="Lval"></span><kbd>G</kbd><kbd>H</kbd>
       </div>
-      <div id="pickyRow" class="hidden">
+      <div id="pickyRow">
         <label for="P">Show my top</label>
         <input id="P" type="range" min="3" max="30" step="1" value="10">
         <span id="Pval"></span><kbd>L</kbd><kbd>O</kbd>
@@ -178,27 +181,27 @@
 <script>
 "use strict";
 /* ---------- Colour space: OKLCH, with saturation as a share of the most vivid colour the screen can show ---------- */
-// Modes: the same picker over a different part of colour space. "all" covers every hue, and its hue axis wraps around.
-const MODES = {
-  all:    { id: 0, title: "My Colours", label: "All colours", noun: "colours", one: "colour", key: "my-colours-all-v2",
-            h: [0, 360],  wrap: true,  l: [0.25, 0.97], len: [0.05, 0.25, 0.20], rank: true },
-  yellow: { id: 1, title: "My Yellow",  label: "Yellows",     noun: "yellows", one: "yellow", key: "my-yellow-v2",
-            h: [65, 125], wrap: false, l: [0.60, 0.97], len: [0.13, 0.22, 0.18], rank: false } };
-// rank: false asks "is this yours?" for every swatch and learns a yes/no boundary.
-// rank: true asks for your favourites in each set (any number; TOPK is the recommended minimum, not enforced) and learns how much you like each colour compared with the
-// others; the boundary is then drawn around your top N%, set by one slider, so there is no threshold to hold in mind.
-function linkMode() { // a report link records which mode it was made in
-  const m = location.hash.match(/^#r=([\w-]+)$/); if (!m) return null;
-  try {
-    const b = atob(m[1].slice(0, 4).replace(/-/g, "+").replace(/_/g, "/"));
-    return b.charCodeAt(0) === 1 ? "yellow" : Object.keys(MODES).find(k => MODES[k].id === b.charCodeAt(1)) || null;
-  } catch (e) { return null; }
-}
-let savedMode = null; try { savedMode = localStorage.getItem("my-colour-mode"); } catch (e) {}
-const MODE = linkMode() || (MODES[savedMode] ? savedMode : "all"), SP = MODES[MODE], WRAP = SP.wrap, RANK = SP.rank, TOPK = 3;
-const H0 = SP.h[0], H1 = SP.h[1];   // hue range, degrees
-const S0 = 0.10, S1 = 1.0;          // saturation, relative to the sRGB gamut edge
-const L0 = SP.l[0], L1 = SP.l[1];   // lightness range
+const S0 = 0.10, S1 = 1.0;    // saturation, relative to the sRGB gamut edge
+const L0 = 0.25, L1 = 0.97;   // lightness
+const TOPK = 3;               // recommended number of favourites per set (not enforced)
+
+// Views. There is ONE preference model over all colours. "All" shows the whole of it; each rainbow family is a
+// zoomed-in window on the same model: its sets are drawn from that hue range, and every answer, whichever view it
+// was given in, updates the same shape.
+const VIEWS = [
+  { id: "all",    label: "All",    noun: "colours", h: [0, 360] },
+  { id: "red",    label: "Red",    noun: "reds",    h: [8, 42] },
+  { id: "orange", label: "Orange", noun: "oranges", h: [42, 78] },
+  { id: "yellow", label: "Yellow", noun: "yellows", h: [78, 118] },
+  { id: "green",  label: "Green",  noun: "greens",  h: [118, 195] },
+  { id: "blue",   label: "Blue",   noun: "blues",   h: [195, 268] },
+  { id: "indigo", label: "Indigo", noun: "indigos", h: [268, 308] },
+  { id: "violet", label: "Violet", noun: "violets", h: [308, 345] } ];
+let view = VIEWS[0];
+const isAll = (v = view) => v.id === "all";
+const vx = (u0, v = view) => isAll(v) ? u0 : (u0 * 360 - v.h[0]) / (v.h[1] - v.h[0]);   // hue -> position across the view
+const ux = (x, v = view) => (v.h[0] + x * (v.h[1] - v.h[0])) / 360;                     // position across the view -> hue
+const inView = (u, v = view) => { const x = vx(u[0], v); return x >= 0 && x <= 1; };
 
 function oklchToLinear(L, C, hDeg) {
   const h = hDeg * Math.PI / 180, a = C * Math.cos(h), b = C * Math.sin(h);
@@ -219,12 +222,14 @@ function maxChroma(L, h) {
   return lo;
 }
 const enc = v => { v = Math.min(1, Math.max(0, v)); return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)); };
+// A colour is u = [hue 0..1 around the wheel, saturation 0..1, lightness 0..1], the same coordinates in every view.
 function uToRgb(u) {
-  const h = H0 + u[0] * (H1 - H0), s = S0 + u[1] * (S1 - S0), L = L0 + u[2] * (L1 - L0);
+  const h = u[0] * 360, s = S0 + u[1] * (S1 - S0), L = L0 + u[2] * (L1 - L0);
   return oklchToLinear(L, s * maxChroma(L, h), h).map(enc);
 }
 const hex = rgb => "#" + rgb.map(v => v.toString(16).padStart(2, "0")).join("").toUpperCase();
 const css = u => hex(uToRgb(u));
+const clamp01 = v => Math.min(1, Math.max(0, v));
 function hexToU(hx) {
   const lin = [1, 3, 5].map(i => { const v = parseInt(hx.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
   const l = Math.cbrt(0.4122214708 * lin[0] + 0.5363325363 * lin[1] + 0.0514459929 * lin[2]);
@@ -234,28 +239,30 @@ function hexToU(hx) {
   const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
   const b = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
   const C = Math.hypot(a, b), h = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360;
-  const clamp = v => Math.min(1, Math.max(0, v));
-  return [clamp((h - H0) / (H1 - H0)), clamp((C / maxChroma(L, h) - S0) / (S1 - S0)), clamp((L - L0) / (L1 - L0))];
+  return [h / 360, clamp01((C / maxChroma(L, h) - S0) / (S1 - S0)), clamp01((L - L0) / (L1 - L0))];
 }
+// Answers saved by the earlier yellows-only version used a narrower space; this moves them into the shared one.
+const yellowToAll = u => [(65 + u[0] * 60) / 360, u[1], clamp01((0.60 + u[2] * 0.37 - L0) / (L1 - L0))];
 
-/* ---------- Model: Gaussian process over (hue, saturation, lightness) fitted to +1 / -1 answers ---------- */
-const LEN = SP.len;               // how far one answer generalises along each axis
+/* ---------- Model: one Gaussian-process preference surface over (hue, saturation, lightness) ---------- */
+// Two length scales added together: a broad one, so a few answers in "All" sketch the whole shape, and a fine one,
+// so answers given while zoomed into one family can carve detail there without disturbing the rest.
+const LEN = [0.05, 0.25, 0.20], FINE = [0.022, 0.11, 0.09];
 const NOISE = 0.15;              // tolerance for inconsistent answers
-const PRIOR = -0.5;              // unexplored colours lean "not mine"
-// ...and lean further that way at the very dark and very light ends, which few people pick as a favourite.
-// The curve is flat through the middle and one clear "mine" answer is enough to override it.
-const BASE = RANK ? 0 : PRIOR;   // when ranking, an unexplored colour is simply average
-const prior = u => BASE - 0.5 * (2 * u[2] - 1) ** 4;
-const BAND = 0.84;               // |score| below this = between 20% and 80% likely mine
+const PRIOR = -0.5;              // starting level of the separate "love" surface
+// Unexplored colours start out average, leaning lower at the very dark and very light ends.
+const prior = u => -0.5 * (2 * u[2] - 1) ** 4;
+const ZOOM_GAIN = 0.6;           // weight of a set answered inside one colour family, relative to a set from All
+const BAND = 0.84;               // |score| below this = between 20% and 80% likely inside the boundary
 
-function dist2(a, b) { // squared distance in length-scale units; hue goes the short way round when it wraps
-  let t = Math.abs(a[0] - b[0]); if (WRAP && t > 0.5) t = 1 - t;
-  t /= LEN[0]; let d = t * t;
-  for (let i = 1; i < 3; i++) { t = (a[i] - b[i]) / LEN[i]; d += t * t; }
+function dist2(a, b, len = LEN) { // squared distance in length-scale units; hue goes the short way round the wheel
+  let t = Math.abs(a[0] - b[0]); if (t > 0.5) t = 1 - t;
+  t /= len[0]; let d = t * t;
+  for (let i = 1; i < 3; i++) { t = (a[i] - b[i]) / len[i]; d += t * t; }
   return d;
 }
-const kern = (a, b) => Math.exp(-0.5 * dist2(a, b));
-let gp = { X: [], chol: [], alpha: [], beta: [], anyLove: false, anyPick: false, tau: 0 }, blobStale = true, dirty3 = true;
+const kern = (a, b) => 0.7 * Math.exp(-0.5 * dist2(a, b)) + 0.3 * Math.exp(-0.5 * dist2(a, b, FINE));
+let gp = { X: [], chol: [], alpha: [], beta: [], anyLove: false, anyPick: false, tau: 0, mu0: null }, blobStale = true, dirty3 = true;
 function fit(answers) {
   const n = answers.length, X = answers.map(a => a.u), chol = [];
   for (let i = 0; i < n; i++) {
@@ -272,27 +279,29 @@ function fit(answers) {
     for (let i = n - 1; i >= 0; i--) { let s = w[i]; for (let k = i + 1; k < n; k++) s -= chol[k][i] * out[k]; out[i] = s / chol[i][i]; }
     return out;
   };
-  // alpha: mine vs not mine (the boundary). beta: starred vs everything else (the core inside it).
-  // Targets. Yes/no: +1 or -1. Ranking: each set is centred on zero, so a favourite scores above its set's average
-  // and the rest slightly below it, whatever the set happened to contain.
-  const tgt = answers.map(a => a.y);
-  if (RANK) {
-    const n = {}, k = {};
-    for (const a of answers) { n[a.r] = (n[a.r] || 0) + 1; if (a.y > 0) k[a.r] = (k[a.r] || 0) + 1; }
-    answers.forEach((a, i) => { const kk = k[a.r] || 0; tgt[i] = a.y > 0 ? 2 * (n[a.r] - kk) / n[a.r] : -2 * kk / n[a.r]; });
-  }
+  // Targets. Each set is judged against what the model expected of it when it was shown (its base, a.b):
+  // a favourite scores above that and the rest slightly below, and the set's average stays where it was.
+  // That is what lets a set of twelve yellows refine the yellows without dragging them all down against other hues.
+  const cnt = {}, pk = {};
+  for (const a of answers) { cnt[a.r] = (cnt[a.r] || 0) + 1; if (a.y > 0) pk[a.r] = (pk[a.r] || 0) + 1; }
+  // A set answered while zoomed into one family (a.z) counts at ZOOM_GAIN strength: it only compares that family
+  // with itself, so it should reshape the family without deciding how it ranks against other colours.
+  const tgt = answers.map(a => { const k = pk[a.r] || 0, m = cnt[a.r]; return (a.b || 0) + (a.z ? ZOOM_GAIN : 1) * (a.y > 0 ? 2 * (m - k) / m : -2 * k / m); });
+  // alpha: the preference surface. beta: starred vs everything else (the loved core).
   gp = { X, chol, alpha: solve(i => tgt[i] - prior(X[i])), beta: solve(i => (answers[i].love ? 1 : -1) - PRIOR),
          anyLove: answers.some(a => a.love), anyPick: answers.some(a => a.y > 0), tau: 0, mu0: null };
   setTau();
 }
-// Ranking mode: move the boundary level so that it encloses your top N% of all colours (N is the pickiness slider).
+// The boundary level: set so that it encloses your top N% of ALL colours (N is the "Show my top" slider).
+// It is always measured over the whole space, so a zoomed-in view shows the same boundary as "All".
+const AH = 48, AS = 12, AL = 24, CELLS = AH * AS * AL;
 function setTau() {
   gp.tau = 0; blobStale = true;
-  if (!RANK || !gp.anyPick) return;
+  if (!gp.anyPick) return;
   if (!gp.mu0) {
     gp.mu0 = new Float64Array(CELLS);
-    for (let i = 0; i < NH; i++) for (let j = 0; j < NS; j++) for (let k = 0; k < NL; k++)
-      gp.mu0[(i * NS + j) * NL + k] = predictMu([(i + 0.5) / NH, (j + 0.5) / NS, (k + 0.5) / NL]);
+    for (let i = 0; i < AH; i++) for (let j = 0; j < AS; j++) for (let k = 0; k < AL; k++)
+      gp.mu0[(i * AS + j) * AL + k] = predictMu([(i + 0.5) / AH, (j + 0.5) / AS, (k + 0.5) / AL]);
   }
   const sorted = Float64Array.from(gp.mu0).sort();
   gp.tau = sorted[Math.min(CELLS - 1, Math.floor((1 - (state.picky || 10) / 100) * CELLS))];
@@ -309,6 +318,13 @@ function predict(u) {
   v = Math.max(v, 1e-9);
   return { mu, v, score: mu / Math.sqrt(v + 0.05), love: lv / Math.sqrt(v + 0.05) };
 }
+function predictMu(u) { let mu = prior(u) - gp.tau; for (let i = 0; i < gp.X.length; i++) mu += kern(u, gp.X[i]) * gp.alpha[i]; return mu; }
+// Positive only where a colour is both inside the boundary and close to ones you starred.
+function coreMu(u) {
+  let mu = prior(u) - gp.tau, lv = PRIOR;
+  for (let i = 0; i < gp.X.length; i++) { const k = kern(u, gp.X[i]); mu += k * gp.alpha[i]; lv += k * gp.beta[i]; }
+  return Math.min(mu, lv);
+}
 function phi(x) { // standard normal CDF
   const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-x * x / 2);
   const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
@@ -316,30 +332,44 @@ function phi(x) { // standard normal CDF
 }
 
 /* ---------- State ---------- */
-const KEY = SP.key;
+const KEY = "my-colours-v3";
 const COLS = 4, ROWS = 3, PER = COLS * ROWS;
 // One key per swatch, laid out like the grid: left two columns under the left hand, right two under the right,
 // index and middle fingers only.
 const SWATCH_KEYS = ["e", "r", "u", "i",
                      "d", "f", "j", "k",
                      "c", "v", "m", ","];
-const fresh = () => ({ answers: [], rounds: 0, round: makeSeed(), picky: 10 });
-let state = fresh(), reportMode = false;
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.round) state = s; } catch (e) {}
+const fresh = () => ({ answers: [], rounds: 0, round: makeSeed(VIEWS[0]), picky: 10, zoom: "all" });
+let state = null, reportMode = false;
+const readStore = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+(() => { // load, or carry over answers saved by the earlier two-mode version into the single shared model
+  const s = readStore(KEY);
+  if (s && s.answers) { state = s; return; }
+  state = fresh();
+  const oldAll = readStore("my-colours-all-v2"), oldYellow = readStore("my-yellow-v2");
+  if (oldAll && oldAll.answers) { state.answers = oldAll.answers; state.picky = oldAll.picky || 10; }
+  let next = state.answers.reduce((m, a) => Math.max(m, a.r + 1), 0);
+  if (oldYellow && oldYellow.answers && oldYellow.answers.length) {
+    const first = next;
+    for (const a of oldYellow.answers) { state.answers.push({ u: yellowToAll(a.u), y: a.y, love: !!a.love, r: first + a.r }); next = Math.max(next, first + a.r + 1); }
+  }
+  state.rounds = next;
+  if (state.answers.length) state.round = null;   // drawn from the model once it is fitted, below
+})();
 const save = () => { if (reportMode) return; try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} };
 
-function layout(us) { // columns run orange -> green, each column lightest at the top, so neighbours are easy to compare
+function layout(us) { // columns run along the hue range, each column lightest at the top, so neighbours are easy to compare
   const byHue = us.slice().sort((a, b) => a[0] - b[0]), out = new Array(PER);
   for (let c = 0; c < COLS; c++)
     byHue.slice(c * ROWS, (c + 1) * ROWS).sort((a, b) => b[2] - a[2]).forEach((u, r) => { out[r * COLS + c] = { u, on: false }; });
   return out;
 }
-function makeSeed() { // first set: spread across hue and lightness, mostly vivid, skipping the darkest and palest
+function makeSeed(v = view) { // very first set: spread across the view's hues, mostly vivid, skipping the darkest and palest
   const us = [];
-  if (WRAP) for (let i = 0; i < PER; i++)   // all hues: one swatch per twelfth of the wheel
+  if (isAll(v)) for (let i = 0; i < PER; i++)   // one swatch per twelfth of the wheel
     us.push([(i + Math.random()) / PER, 0.6 + 0.4 * Math.random(), 0.2 + 0.6 * Math.random()]);
   else for (let i = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++)
-    us.push([(i + Math.random()) / COLS, 0.55 + 0.45 * Math.random(), 0.12 + 0.78 * (j + Math.random()) / ROWS]);
+    us.push([ux((i + Math.random()) / COLS, v), 0.55 + 0.45 * Math.random(), 0.15 + 0.7 * (j + Math.random()) / ROWS]);
   return layout(us);
 }
 
@@ -349,25 +379,25 @@ const PROBES = (() => { let a = 12345; const r = () => { a |= 0; a = a + 0x6D2B7
 
 const gauss = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) * 1.73;
 // Each set is a deliberate mix, so there is always something to pick and something to leave:
-//   LIKELY slots favour colours you would probably call yours (information + JOY x chance of "mine")
+//   LIKELY slots favour colours you would probably choose (information + JOY x chance it is inside your boundary)
 //   the rest go where an answer moves the boundary most: on the edge, or somewhere not yet explored
-// Keeping clear misses in every set also stops your threshold drifting tighter as the sets close in.
+// All twelve come from the current view's hue range.
 const LIKELY = 5, JOY = 3;
 function pickBatch() {
-  const cands = Array.from({ length: 600 }, () => [Math.random(), Math.random(), Math.random()]);
-  for (const a of state.answers.filter(a => a.y > 0).slice(-30))        // extra candidates near colours already picked
-    for (let i = 0; i < 8; i++) cands.push(a.u.map((v, d) => {
-      const t = v + gauss() * LEN[d];
-      return d === 0 && WRAP ? ((t % 1) + 1) % 1 : Math.min(1, Math.max(0, t));
-    }));
+  const cands = Array.from({ length: 600 }, () => [ux(Math.random()), Math.random(), Math.random()]);
+  for (const a of state.answers.filter(a => a.y > 0 && inView(a.u)).slice(-30))   // extra candidates near colours already picked
+    for (let i = 0; i < 8; i++) {
+      const c = a.u.map((v, d) => { const t = v + gauss() * (isAll() ? LEN[d] : FINE[d] * 2); return d === 0 ? ((t % 1) + 1) % 1 : clamp01(t); });
+      if (inView(c)) cands.push(c);
+    }
   const preds = cands.map(predict), anyLikely = preds.some(p => p.score > 0.25), chosen = [];
   for (let slot = 0; slot < PER; slot++) {
     let best = 0, bestScore = -Infinity;
     cands.forEach((u, i) => {
       const p = preds[i];
-      let near = 0; for (const c of chosen) near = Math.max(near, kern(u, c) ** 2.8);   // keep the set's swatches distinct
+      let near = 0; for (const c of chosen) near = Math.max(near, Math.exp(-1.4 * dist2(u, c, isAll() ? LEN : FINE.map(f => f * 2.2))));   // keep the set's swatches distinct
       const sc = 1.96 * Math.sqrt(p.v) - Math.abs(p.mu) + (slot < LIKELY ? JOY * phi(p.score) : 0)
-               + (anyLikely ? 0 : 0.4 * u[1]) - 2.5 * near;              // nothing picked yet: lean toward vivid colours
+               + (anyLikely ? 0 : 0.4 * u[1]) - 2.5 * near;              // nothing likely yet: lean toward vivid colours
       if (sc > bestScore) { bestScore = sc; best = i; }
     });
     chosen.push(cands[best]);
@@ -380,9 +410,8 @@ const $ = id => document.getElementById(id);
 
 function renderStage() {
   const grid = $("grid");
-  $("prompt").textContent = RANK
-    ? (state.rounds ? "Set " + (state.rounds + 1) + ": choose" : "Choose") + " your favourites of these 12, and star any you love. At least " + TOPK + " is recommended, and more is welcome, but you can pick fewer."
-    : (state.rounds ? "Set " + (state.rounds + 1) + ": tap" : "Tap") + " the " + SP.noun + " that are yours and star the ones you love. Leave the rest. None is a fine answer.";
+  $("prompt").textContent = (state.rounds ? "Set " + (state.rounds + 1) + ": choose" : "Choose") + " your favourites of these 12"
+    + (isAll() ? "" : " " + view.noun) + ", and star any you love. At least " + TOPK + " is recommended, and more is welcome, but you can pick fewer.";
   grid.innerHTML = "";
   state.round.forEach((p, i) => {
     const b = document.createElement("button"), key = SWATCH_KEYS[i] === "," ? "," : SWATCH_KEYS[i].toUpperCase();
@@ -413,50 +442,53 @@ function toggleLove(i) { // starring a swatch also picks it
 let lastDone = -1e9;
 function finishRound() {
   const now = performance.now(); if (now - lastDone < 300) return; lastDone = now;   // ignore a doubled key or click
-  state.round.forEach(p => state.answers.push({ u: p.u, y: p.on ? 1 : -1, love: !!p.love, r: state.rounds }));
+  // What the model expected of this set, on average, before seeing your answer to it.
+  const base = state.round.reduce((t, p) => t + predictMu(p.u) + gp.tau, 0) / state.round.length;
+  state.round.forEach(p => state.answers.push({ u: p.u, y: p.on ? 1 : -1, love: !!p.love, r: state.rounds, b: base, z: isAll() ? 0 : 1 }));
   lastIdx = null;
   state.rounds++; fit(state.answers); state.round = pickBatch(); save(); renderStage(); renderMap();
 }
 function undo() { // bring back the previous set with its picks
   if (!state.rounds) return;
   state.rounds--;
-  state.round = state.answers.filter(a => a.r === state.rounds).map(a => ({ u: a.u, on: a.y > 0, love: !!a.love }));
+  const back = state.answers.filter(a => a.r === state.rounds);
+  if (!back.length) { state.rounds++; return; }
+  state.round = back.map(a => ({ u: a.u, on: a.y > 0, love: !!a.love }));
   lastIdx = null;
   state.answers = state.answers.filter(a => a.r !== state.rounds);
   fit(state.answers); save(); renderStage(); renderMap();
 }
 function renderStatus() {
-  if (!state.rounds) { $("status").textContent = "Each set shows 12 " + SP.noun + ". Later sets close in on your edge."; return; }
+  if (!state.rounds) { $("status").textContent = "Each set shows 12 " + view.noun + ". Later sets close in on your edge."; return; }
   let undecided = 0, mine = 0;
   for (const u of PROBES) { const s = predict(u).score; if (Math.abs(s) < BAND) undecided++; else if (s > 0) mine++; }
   // Sharpness compares the unsure band to the region itself, so a small region can't look finished early.
   const sharp = mine + undecided ? mine / (mine + undecided) : 0;
-  const msg = !mine ? RANK ? "Still finding out where your favourites sit. Keep choosing the best of each set." : "Nothing is confidently yours yet. The sets keep covering the whole range to find where to look."
-            : sharp > 0.45 ? "The boundary is stable. Stop here, or keep going to sharpen it."
+  const msg = !mine ? "Still finding out where your favourites sit. Keep choosing the best of each set."
+            : sharp > 0.45 ? "The boundary is stable. Stop here, keep going to sharpen it, or zoom into one colour to refine it."
             : sharp > 0.25 ? "Getting close: the edge is roughed in and being tightened."
             : "Found your region; the sets now mix likely picks with colours on its edge.";
   $("status").innerHTML = `<div id="bar"><i style="width:${Math.round(100 * sharp)}%"></i></div>` +
-    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · ` +
-    (RANK ? `showing your top ${state.picky || 10}%` : `${(100 * mine / PROBES.length).toFixed(1)}% of all ${SP.noun} are yours`) + `<br>${msg}`;
+    `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp · showing your top ${state.picky || 10}%<br>${msg}`;
 }
 
-/* ---------- Map ---------- */
+/* ---------- Map (slice view): hue across the current view, saturation up ---------- */
 const map = $("map"), ctx = map.getContext("2d"), W = map.width, G = 40, FW = 240;
 const field = document.createElement("canvas"); field.width = field.height = FW;
-let fieldL = null, grid = null;
+let fieldKey = null, grid = null;
 const sliceZ = () => +$("L").value;
 
-function drawField(z) { // every yellow at this lightness: hue across, saturation up
-  if (fieldL === z) return;
+function drawField(z) { // every colour of this view at this lightness
+  if (fieldKey === view.id + z) return;
   const fx = field.getContext("2d"), img = fx.createImageData(FW, FW), L = L0 + z * (L1 - L0);
   for (let x = 0; x < FW; x++) {
-    const h = H0 + (x + 0.5) / FW * (H1 - H0), mc = maxChroma(L, h);
+    const h = ux((x + 0.5) / FW) * 360, mc = maxChroma(L, h);
     for (let y = 0; y < FW; y++) {
       const s = S0 + (1 - (y + 0.5) / FW) * (S1 - S0), c = oklchToLinear(L, s * mc, h), o = 4 * (y * FW + x);
       img.data[o] = enc(c[0]); img.data[o + 1] = enc(c[1]); img.data[o + 2] = enc(c[2]); img.data[o + 3] = 255;
     }
   }
-  fx.putImageData(img, 0, 0); fieldL = z;
+  fx.putImageData(img, 0, 0); fieldKey = view.id + z;
 }
 function contour(level, g = grid) { // marching squares over the coarse score grid
   const segs = [], c = W / G;
@@ -483,26 +515,27 @@ function renderMap() {
   ctx.imageSmoothingEnabled = true; ctx.drawImage(field, 0, 0, W, W);
   if (state.answers.length) {
     grid = [];
-    for (let j = 0; j <= G; j++) { grid.push(new Float64Array(G + 1)); for (let i = 0; i <= G; i++) grid[j][i] = predict([i / G, 1 - j / G, z]).score; }
+    for (let j = 0; j <= G; j++) { grid.push(new Float64Array(G + 1)); for (let i = 0; i <= G; i++) grid[j][i] = predict([ux(i / G), 1 - j / G, z]).score; }
     stroke(contour(-BAND), "rgba(17,17,17,.75)", 2, [8, 7]);
     stroke(contour(BAND), "rgba(17,17,17,.75)", 2, [8, 7]);
     const edge = contour(0);
     stroke(edge, "#fff", 9); stroke(edge, "#111", 4.5);
     if (gp.anyLove) { // inner line around the colours close to ones you starred
       const cg = [];
-      for (let j = 0; j <= G; j++) { cg.push(new Float64Array(G + 1)); for (let i = 0; i <= G; i++) cg[j][i] = coreMu([i / G, 1 - j / G, z]); }
+      for (let j = 0; j <= G; j++) { cg.push(new Float64Array(G + 1)); for (let i = 0; i <= G; i++) cg[j][i] = coreMu([ux(i / G), 1 - j / G, z]); }
       const core = contour(0, cg); stroke(core, "#111", 7); stroke(core, "#fff", 3.5);
     }
     for (const a of state.answers) {
-      if (a.y < 0 || Math.abs(a.u[2] - z) > 0.08) continue;
-      ctx.beginPath(); ctx.arc(a.u[0] * W, (1 - a.u[1]) * W, 7, 0, 7);
+      if (a.y < 0 || Math.abs(a.u[2] - z) > 0.08 || !inView(a.u)) continue;
+      const x = vx(a.u[0]) * W, y = (1 - a.u[1]) * W;
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, 7);
       ctx.fillStyle = "#111"; ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.stroke();
-      if (a.love) { ctx.fillStyle = "#fff"; ctx.font = "13px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("★", a.u[0] * W, (1 - a.u[1]) * W + 1); ctx.textBaseline = "alphabetic"; }
+      if (a.love) { ctx.fillStyle = "#fff"; ctx.font = "13px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("★", x, y + 1); ctx.textBaseline = "alphabetic"; }
     }
   }
-  for (const r of REFS) { // named yellows that sit near this lightness
+  for (const r of shownRefs()) { // named colours that sit near this lightness
     if (Math.abs(r.u[2] - z) > 0.04) continue;
-    const x = r.u[0] * W, y = Math.min(W - 12, Math.max(12, (1 - r.u[1]) * W));
+    const x = vx(r.u[0]) * W, y = Math.min(W - 12, Math.max(12, (1 - r.u[1]) * W));
     ctx.beginPath(); ctx.moveTo(x, y - 11); ctx.lineTo(x + 11, y); ctx.lineTo(x, y + 11); ctx.lineTo(x - 11, y); ctx.closePath();
     ctx.fillStyle = r.hex; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.stroke(); ctx.lineWidth = 1.5; ctx.strokeStyle = "#111"; ctx.stroke();
     ctx.font = "600 20px system-ui"; ctx.fillStyle = "#111"; ctx.textAlign = x > W * 0.7 ? "right" : "left";
@@ -512,25 +545,25 @@ function renderMap() {
 }
 const verdict = u => {
   if (!state.answers.length) return { text: "—", yes: false };
-  const s = predict(u).score, p = Math.round(100 * phi(s));
-  const star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
-  if (RANK) return s > BAND ? { text: star + "in your top " + (state.picky || 10) + "%", yes: true } : s < -BAND ? { text: "outside", yes: false } : { text: "on the edge", yes: false };
-  // Just the chance it is yours; the bold styling marks the ones inside, and "unsure" marks the ones near the edge.
-  return s > BAND ? { text: star + p + "%", yes: true } : s < -BAND ? { text: p + "%", yes: false } : { text: "unsure " + p + "%", yes: false };
+  const s = predict(u).score, star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
+  return s > BAND ? { text: star + "in your top " + (state.picky || 10) + "%", yes: true } : s < -BAND ? { text: "outside", yes: false } : { text: "on the edge", yes: false };
 };
 
-const REFS = (WRAP
-  ? [["Crimson", "#DC143C"], ["Tomato", "#FF6347"], ["Orange", "#FFA500"], ["Gold", "#FFD700"], ["Olive", "#808000"], ["Forest green", "#228B22"],
-     ["Teal", "#008080"], ["Sky blue", "#87CEEB"], ["Royal blue", "#4169E1"], ["Navy", "#000080"], ["Purple", "#800080"], ["Hot pink", "#FF69B4"]]
-  : [["USC Gold", "#FFCC00"], ["Amber", "#FFBF00"], ["School bus", "#FFD800"], ["Saffron", "#F4C430"], ["Mustard", "#E1AD01"],
-     ["Goldenrod", "#DAA520"], ["Banana", "#FFE135"], ["Canary", "#FFEF00"], ["Lemon", "#FFF44F"], ["Neon yellow", "#FFFF00"]])
-  .map(([name, hx]) => ({ name, hex: hx, u: hexToU(hx) }));
+// Named colours. "All" shows the dozen marked true; a zoomed view shows whichever fall inside its hue range.
+const REFS = [["Crimson", "#DC143C", true], ["Firebrick", "#B22222"], ["Maroon", "#800000"], ["Tomato", "#FF6347", true], ["Salmon", "#FA8072"], ["Coral", "#FF7F50"],
+  ["Dark orange", "#FF8C00"], ["Orange", "#FFA500", true], ["Chocolate", "#D2691E"], ["Sandy brown", "#F4A460"],
+  ["USC Gold", "#FFCC00"], ["Gold", "#FFD700", true], ["Goldenrod", "#DAA520"], ["Mustard", "#E1AD01"], ["Canary", "#FFEF00"], ["Lemon", "#FFF44F"], ["Neon yellow", "#FFFF00"], ["Khaki", "#F0E68C"],
+  ["Olive", "#808000", true], ["Lime", "#00FF00"], ["Forest green", "#228B22", true], ["Sea green", "#2E8B57"], ["Olive drab", "#6B8E23"], ["Teal", "#008080", true], ["Turquoise", "#40E0D0"],
+  ["Sky blue", "#87CEEB", true], ["Dodger blue", "#1E90FF"], ["Steel blue", "#4682B4"], ["Royal blue", "#4169E1", true], ["Cornflower", "#6495ED"], ["Navy", "#000080", true], ["Blue", "#0000FF"],
+  ["Slate blue", "#6A5ACD"], ["Blue violet", "#8A2BE2"], ["Indigo", "#4B0082"], ["Purple", "#800080", true], ["Orchid", "#DA70D6"], ["Plum", "#DDA0DD"], ["Magenta", "#FF00FF"], ["Hot pink", "#FF69B4", true]]
+  .map(([name, hx, top]) => ({ name, hex: hx, top: !!top, u: hexToU(hx) }));
+const shownRefs = () => isAll() ? REFS.filter(r => r.top) : REFS.filter(r => inView(r.u)).slice(0, 12);
 let picked = null; // the named colour currently marked in the 3D shape
 function renderRefs() {
   if (blobStale) buildBlob();
-  $("fav").innerHTML = fav ? `<i style="background:${fav}"></i>Closest to what you starred <code>${fav}</code>` : "";
+  $("fav").innerHTML = fav ? `<i style="background:${fav}"></i>Closest to what you starred${isAll() ? "" : " in this view"} <code>${fav}</code>` : "";
   const ul = $("refs"); ul.innerHTML = "";
-  for (const r of REFS) {
+  for (const r of shownRefs()) {
     const v = verdict(r.u), li = document.createElement("li");
     li.innerHTML = `<button title="Show ${r.name} in the 3D shape" aria-pressed="${picked === r.name}"><i style="background:${r.hex}"></i><span>${r.name}</span><em class="${v.yes ? "yes" : ""}">${v.text}</em></button>`;
     li.firstChild.onclick = () => { // mark it in the 3D shape (click again to clear) and bring the slice to its lightness
@@ -543,13 +576,13 @@ function renderRefs() {
 }
 
 map.addEventListener("mousemove", e => {
-  const r = map.getBoundingClientRect(), u = [(e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height, sliceZ()];
-  if (u[0] < 0 || u[0] > 1 || u[1] < 0 || u[1] > 1) return;
+  const r = map.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = 1 - (e.clientY - r.top) / r.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  const u = [ux(x), y, sliceZ()];
   $("readout").textContent = css(u) + "  ·  " + verdict(u).text;
 });
 map.addEventListener("mouseleave", () => { $("readout").textContent = "Hover the map for a colour and its verdict."; });
 $("L").addEventListener("input", renderMap);
-$("pickyRow").classList.toggle("hidden", !RANK);
 let repName = "";
 function setPicky(v) { // one slider decides how much of your preference counts as "yours"
   state.picky = Math.min(30, Math.max(3, Math.round(v)));
@@ -566,52 +599,49 @@ function toggleMap() {
 $("toggleMap").onclick = toggleMap;
 
 /* ---------- 3D shape ----------
-   One hue family: a box with hue across, lightness up, saturation in depth.
-   All colours: a drum with hue running around it, saturation from centre to rim, lightness up. */
+   All colours: a drum with hue running around it, saturation from centre to rim, lightness up.
+   One family: that wedge of the drum, unrolled into a box with hue across, lightness up, saturation in depth. */
 const cube = $("cube"), c3 = cube.getContext("2d"), CW = cube.width, BOX = 390;
-const NH = WRAP ? 48 : 24, NS = WRAP ? 12 : 24, NL = 24, CELLS = NH * NS * NL;
-let yaw = -0.6, pitch = 0.32, spin = true, dragging = null, show3d = true, blob = [], fav = null, topCol = null;
-const voxCol = new Map();
-const toP = WRAP
-  ? u => { const r = 0.06 + 0.44 * u[1], t = 2 * Math.PI * u[0]; return [r * Math.cos(t), u[2] - 0.5, r * Math.sin(t)]; }
-  : u => [u[0] - 0.5, u[2] - 0.5, u[1] - 0.5];
-function predictMu(u) { let mu = prior(u) - gp.tau; for (let i = 0; i < gp.X.length; i++) mu += kern(u, gp.X[i]) * gp.alpha[i]; return mu; }
-// Positive only where a colour is both inside the boundary and close to ones you starred.
-function coreMu(u) {
-  let mu = prior(u) - gp.tau, lv = PRIOR;
-  for (let i = 0; i < gp.X.length; i++) { const k = kern(u, gp.X[i]); mu += k * gp.alpha[i]; lv += k * gp.beta[i]; }
-  return Math.min(mu, lv);
-}
-function buildBlob() { // every grid cell the model calls "mine", in its own colour
-  blob = []; blobStale = false; fav = null; topCol = null; let favScore = -Infinity, topScore = -Infinity;
-  if (!state.answers.some(a => a.y > 0)) return;
+let yaw = -0.6, pitch = 0.32, spin = true, dragging = null, show3d = true, blob = [], fav = null, topCol = null, WALLS = [];
+const toP = (u, v = view) => {
+  if (!isAll(v)) return [vx(u[0], v) - 0.5, u[2] - 0.5, u[1] - 0.5];
+  const r = 0.06 + 0.44 * u[1], t = 2 * Math.PI * u[0]; return [r * Math.cos(t), u[2] - 0.5, r * Math.sin(t)];
+};
+// Every grid cell of a view that lies inside the boundary, in its own colour.
+function blobFor(v) {
+  const out = { blob: [], fav: null, top: null }; let favScore = -Infinity, topScore = -Infinity;
+  if (!gp.anyPick) return out;
+  const all = isAll(v), NH = all ? AH : 24, NS = all ? AS : 24, NL = AL;
   for (let i = 0; i < NH; i++) for (let j = 0; j < NS; j++) for (let k = 0; k < NL; k++) {
-    const u = [(i + 0.5) / NH, (j + 0.5) / NS, (k + 0.5) / NL];
-    const key = (i * NS + j) * NL + k;
-    if ((gp.mu0 ? gp.mu0[key] - gp.tau : predictMu(u)) <= 0) continue;
-    const c = gp.anyLove ? coreMu(u) : -1;
-    if (!voxCol.has(key)) voxCol.set(key, css(u));
-    // Preference weight: how sure it is yours; once stars exist, colours you merely like sit near half strength
+    const u = [ux((i + 0.5) / NH, v), (j + 0.5) / NS, (k + 0.5) / NL];
+    if ((all && gp.mu0 ? gp.mu0[(i * NS + j) * NL + k] - gp.tau : predictMu(u)) <= 0) continue;
+    const c = gp.anyLove ? coreMu(u) : -1, col = css(u);
+    // Preference weight: how sure it is inside; once stars exist, colours you merely like sit near half strength
     // and the ones close to your stars go fully solid.
     const pr = predict(u), sure = Math.min(1, Math.max(0, (phi(pr.score) - 0.4) / 0.55));
-    if (pr.mu > topScore) { topScore = pr.mu; topCol = voxCol.get(key); }
-    blob.push({ p: toP(u), u, col: voxCol.get(key), sure, core: c > 0, op: Math.max(0.16, sure * (gp.anyLove ? 0.42 + 0.58 * phi(pr.love) : 1)) });
-    if (gp.anyLove && c > favScore) { favScore = c; fav = voxCol.get(key); }
+    if (pr.mu > topScore) { topScore = pr.mu; out.top = col; }
+    out.blob.push({ p: toP(u, v), u, col, sure, core: c > 0, op: Math.max(0.16, sure * (gp.anyLove ? 0.42 + 0.58 * phi(pr.love) : 1)) });
+    if (gp.anyLove && c > favScore) { favScore = c; out.fav = col; }
   }
+  return out;
 }
-const WALLS = []; // the outside of the shape as dots in their true colours: the drum's rim, or the six faces of the box
-if (WRAP) for (let m = 0; m < 44; m++) {
-  const pts = [], M = 14;
-  for (let n = 0; n < M; n++) { const u = [(m + 0.5) / 44, 1, (n + 0.5) / M]; pts.push({ p: toP(u), col: css(u) }); }
-  WALLS.push({ centre: toP([(m + 0.5) / 44, 1, 0.5]), pts });
-}
-else for (let ax = 0; ax < 3; ax++) for (const side of [0, 1]) {
-  const pts = [], M = 14, c = [0.5, 0.5, 0.5]; c[ax] = side;
-  for (let m = 0; m < M; m++) for (let n = 0; n < M; n++) {
-    const u = [0, 0, 0]; u[ax] = side; u[(ax + 1) % 3] = (m + 0.5) / M; u[(ax + 2) % 3] = (n + 0.5) / M;
-    pts.push({ p: toP(u), col: css(u) });
+function buildBlob() { const b = blobFor(view); blob = b.blob; fav = b.fav; topCol = b.top; blobStale = false; }
+function buildWalls() { // the outside of the shape as dots in their true colours: the drum's rim, or the six faces of the box
+  WALLS = [];
+  if (isAll()) for (let m = 0; m < 44; m++) {
+    const pts = [], M = 14;
+    for (let n = 0; n < M; n++) { const u = [(m + 0.5) / 44, 1, (n + 0.5) / M]; pts.push({ p: toP(u), col: css(u) }); }
+    WALLS.push({ centre: toP([(m + 0.5) / 44, 1, 0.5]), pts });
   }
-  WALLS.push({ centre: toP(c), pts });
+  else for (let ax = 0; ax < 3; ax++) for (const side of [0, 1]) {
+    const pts = [], M = 14, c = [0.5, 0.5, 0.5]; c[ax] = side;
+    const at = w => toP([ux(w[0]), w[1], w[2]]);   // box coordinates -> colour -> position
+    for (let m = 0; m < M; m++) for (let n = 0; n < M; n++) {
+      const w = [0, 0, 0]; w[ax] = side; w[(ax + 1) % 3] = (m + 0.5) / M; w[(ax + 2) % 3] = (n + 0.5) / M;
+      pts.push({ p: at(w), col: css([ux(w[0]), w[1], w[2]]) });
+    }
+    WALLS.push({ centre: at(c), pts });
+  }
 }
 function proj(p) {
   const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
@@ -623,28 +653,29 @@ function path3(points, close) {
   points.forEach((p, i) => { const q = proj(p); i ? c3.lineTo(q[0], q[1]) : c3.moveTo(q[0], q[1]); });
   if (close) c3.closePath(); c3.stroke();
 }
+const neighbours = () => { const i = VIEWS.indexOf(view); return [i > 1 ? VIEWS[i - 1].label.toLowerCase() : "pink", i < VIEWS.length - 1 ? VIEWS[i + 1].label.toLowerCase() : "pink"]; };
 function draw3d() {
   if (blobStale) buildBlob();
+  const all = isAll();
   c3.clearRect(0, 0, CW, CW);
-  c3.globalAlpha = 0.5;                                   // far walls give the box its colours without hiding the shape
+  c3.globalAlpha = 0.5;                                   // far walls give the shape its colours without hiding it
   for (const w of WALLS) if (proj(w.centre)[2] > 0.02) for (const d of w.pts) {
     const q = proj(d.p); c3.fillStyle = d.col; c3.beginPath(); c3.arc(q[0], q[1], 9 * q[3], 0, 7); c3.fill();
   }
   c3.globalAlpha = 1; c3.strokeStyle = "rgba(17,17,17,.4)"; c3.lineWidth = 1.5; c3.setLineDash([]);
   const h = 0.5, ring = y => Array.from({ length: 60 }, (_, i) => [h * Math.cos(i * Math.PI / 30), y, h * Math.sin(i * Math.PI / 30)]);
-  const level = y => WRAP ? ring(y) : [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h]];
+  const level = y => all ? ring(y) : [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h]];
   for (const y of [-h, h]) path3(level(y), true);
-  if (!WRAP) for (const [x, z] of [[-h, -h], [h, -h], [h, h], [-h, h]]) path3([[x, -h, z], [x, h, z]]);
-  const ly = sliceZ() - 0.5;                              // the plane the Slice tab shows
-  c3.strokeStyle = "rgba(255,255,255,.9)"; c3.lineWidth = 2; c3.setLineDash([9, 7]);
-  path3(level(ly), true); c3.setLineDash([]);
+  if (!all) for (const [x, z] of [[-h, -h], [h, -h], [h, h], [-h, h]]) path3([[x, -h, z], [x, h, z]]);
+  c3.strokeStyle = "rgba(255,255,255,.9)"; c3.lineWidth = 2; c3.setLineDash([9, 7]);   // the plane the Slice tab shows
+  path3(level(sliceZ() - 0.5), true); c3.setLineDash([]);
   const pts = blob.map(b => { const q = proj(b.p); return [q[0], q[1], q[2], q[3], b.col, b.op]; }).sort((a, b) => b[2] - a[2]);
   for (const q of pts) { // one ball per colour, no outline; the more solid the ball, the stronger the preference
     c3.globalAlpha = q[5]; c3.fillStyle = q[4]; c3.beginPath(); c3.arc(q[0], q[1], BOX * 0.0275 * q[3], 0, 7); c3.fill();
   }
   c3.globalAlpha = 1;
   const mark = REFS.find(r => r.name === picked);
-  if (mark) { // the chosen named colour: its own ball with a dark ring, drawn over everything so it shows even deep inside
+  if (mark && inView(mark.u)) { // the chosen named colour: its own ball with a dark ring, drawn over everything so it shows even deep inside
     const q = proj(toP(mark.u)), rad = BOX * 0.046 * q[3];
     c3.beginPath(); c3.arc(q[0], q[1], rad, 0, 7); c3.fillStyle = mark.hex; c3.fill();
     c3.lineWidth = 9; c3.strokeStyle = "rgba(255,255,255,.85)"; c3.stroke(); c3.lineWidth = 5; c3.strokeStyle = "#111"; c3.stroke();
@@ -653,12 +684,17 @@ function draw3d() {
     c3.lineWidth = 5; c3.strokeStyle = "rgba(255,255,255,.85)"; c3.strokeText(mark.name, tx, q[1]); c3.fillStyle = "#111"; c3.fillText(mark.name, tx, q[1]);
   }
   c3.fillStyle = "#1a1a1a"; c3.font = "600 21px system-ui"; c3.textAlign = "center"; c3.textBaseline = "middle";
-  const labels = WRAP ? [["light", [0, 0.56, 0]], ["dark", [0, -0.56, 0]]]
-    : [["orange", [-h, -h, h]], ["green", [h, -h, h]], ["dark", [-h, -h, -h]], ["light", [-h, h, -h]], ["muted", [h, h, -h]], ["vivid", [h, h, h]]];
+  const nb = neighbours();
+  const labels = all ? [["light", [0, 0.56, 0]], ["dark", [0, -0.56, 0]]]
+    : [[nb[0], [-h, -h, h]], [nb[1], [h, -h, h]], ["dark", [-h, -h, -h]], ["light", [-h, h, -h]], ["muted", [h, h, -h]], ["vivid", [h, h, h]]];
   for (const [t, p] of labels) {
     const q = proj(p.map(v => v * 1.16)); c3.fillText(t, Math.min(CW - 40, Math.max(40, q[0])), Math.min(CW - 14, Math.max(14, q[1])));
   }
-  if (!blob.length) { c3.font = "22px system-ui"; c3.fillText("Your shape appears once some colours are yours.", CW / 2, CW / 2); }
+  if (!blob.length) {
+    c3.font = "22px system-ui";
+    c3.fillText(!gp.anyPick ? "Your shape appears once you have chosen some favourites."
+      : "No " + view.noun + " are in your top " + (state.picky || 10) + "% yet.", CW / 2, CW / 2);
+  }
 }
 let lastT = 0;
 function frame(t) {
@@ -687,68 +723,98 @@ function setView(threeD) {
   $("tab3d").setAttribute("aria-pressed", threeD); $("tabSlice").setAttribute("aria-pressed", !threeD);
 }
 $("tab3d").onclick = () => setView(true); $("tabSlice").onclick = () => setView(false);
-// Wording and mode switch
-document.title = SP.title; $("h1").textContent = SP.title;
-$("sub").textContent = "Pick your " + SP.noun + " from each set and the map draws the edge of the ones you like.";
-$("refsH").textContent = "Named " + SP.noun;
-$("axL").textContent = WRAP ? "" : "orange"; $("axM").textContent = WRAP ? "hue (the left and right edges join up)" : "hue"; $("axR").textContent = WRAP ? "" : "green";
-$("hint3d").textContent = (WRAP
-  ? "Every colour sits somewhere in this drum: hue runs around it, vivid colours are at the rim, muted ones near the centre, and light is up. "
-  : "Every yellow sits somewhere in this box. ")
-  + (RANK ? "Each ball is one of your top colours, as set by the slider below." : "Each ball is a " + SP.one + " you call yours.") + " The more solid the ball, the stronger your preference; starred colours pull the solid part toward them. Drag to turn it.";
-for (const k of Object.keys(MODES)) {
-  const b = document.createElement("button");
-  b.textContent = MODES[k].label; b.setAttribute("aria-pressed", k === MODE);
-  b.onclick = () => { // each mode keeps its own saved answers
-    if (k === MODE && !reportMode) return;
-    try { localStorage.setItem("my-colour-mode", k); } catch (e) {}
-    history.replaceState(null, "", location.pathname + location.search); location.reload();
-  };
-  $("modes").appendChild(b);
+
+/* ---------- Zooming: All colours, or one rainbow family ---------- */
+function applyView() { // wording, walls and caches that depend on the current view
+  const nb = neighbours();
+  $("sub").textContent = "Choose your favourites from each set and the map draws the edge of the colours you like. Start with All, then zoom into one colour to refine it.";
+  $("refsH").textContent = "Named " + view.noun;
+  $("axL").textContent = isAll() ? "" : nb[0]; $("axM").textContent = isAll() ? "hue (the left and right edges join up)" : "hue"; $("axR").textContent = isAll() ? "" : nb[1];
+  $("hint3d").textContent = (isAll()
+    ? "Every colour sits somewhere in this drum: hue runs around it, vivid colours are at the rim, muted ones near the centre, and light is up. "
+    : "This box is the " + view.label.toLowerCase() + " wedge of the full shape, zoomed in: hue across, light up, vivid toward one side. It is the same shape you built in All. ")
+    + "Each ball is one of your top colours, as set by the slider below. The more solid the ball, the stronger your preference. Drag to turn it.";
+  [...$("modes").children].forEach((b, i) => b.setAttribute("aria-pressed", VIEWS[i] === view));
+  buildWalls(); blobStale = true; fieldKey = null; dirty3 = true;
 }
-$("reset").onclick = () => { if (confirm("Clear all " + SP.label.toLowerCase() + " answers and start over?")) { state = fresh(); fit([]); save(); renderStage(); renderMap(); } };
+function setZoom(id) {
+  const v = VIEWS.find(x => x.id === id); if (!v || v === view) return;
+  view = v; picked = null;
+  if (!reportMode) { // the next set comes from this view; picks not yet submitted in the set on screen are dropped
+    state.zoom = id; state.round = state.answers.length ? pickBatch() : makeSeed(view); lastIdx = null; save(); renderStage();
+  }
+  applyView(); renderMap();
+}
+VIEWS.forEach((v, i) => {
+  const b = document.createElement("button");
+  b.innerHTML = v.label + "<kbd>" + (i + 1) + "</kbd>"; b.onclick = () => { setZoom(v.id); b.blur(); };
+  $("modes").appendChild(b);
+});
+$("reset").onclick = () => { if (confirm("Clear all your answers, in every colour, and start over?")) {
+  state = fresh(); view = VIEWS[0]; fit([]); save(); applyView(); renderStage(); renderMap(); } };
 
 /* ---------- Report: the answers travel inside the link, so no server or account is needed ---------- */
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-function encodeReport(name) { // version, mode, name, then 4 bytes per answer: hue, saturation, lightness, flags
-  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [3, SP.id, state.picky || 10, nm.length, ...nm];
-  for (const a of state.answers) bytes.push(...a.u.map(v => Math.round(v * 255)), (a.y > 0 ? 1 : 0) | (a.love ? 2 : 0));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function encodeReport(name) { // version 4: pickiness, name, then per set: its base level, its size, and 4 bytes per swatch
+  const nm = Array.from(new TextEncoder().encode(name)).slice(0, 80), bytes = [4, state.picky || 10, nm.length, ...nm];
+  const sets = {};
+  for (const a of state.answers) (sets[a.r] = sets[a.r] || []).push(a);
+  for (const r of Object.keys(sets).sort((a, b) => a - b)) {
+    const set = sets[r].slice(0, 255);
+    bytes.push(Math.round(clamp01(((set[0].b || 0) + 2) / 6) * 255), set.length);
+    for (const a of set) bytes.push(Math.round((a.u[0] % 1) * 255), Math.round(a.u[1] * 255), Math.round(a.u[2] * 255), (a.y > 0 ? 1 : 0) | (a.love ? 2 : 0) | (a.z ? 4 : 0));
+  }
+  let bin = ""; for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function decodeReport(str) {
   try {
-    const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/")), b = Uint8Array.from(bin, c => c.charCodeAt(0));
-    const at = b[0] === 3 ? 3 : b[0] === 2 ? 2 : b[0] === 1 ? 1 : -1;   // v1: yellow only, no mode byte. v3 adds pickiness.
+    const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/")), b = Uint8Array.from(bin, c => c.charCodeAt(0)), answers = [];
+    const dec = new TextDecoder();
+    if (b[0] === 4) {
+      const name = dec.decode(b.slice(3, 3 + b[2]));
+      for (let i = 3 + b[2], r = 0; i < b.length; r++) {
+        const base = b[i] / 255 * 6 - 2, n = b[i + 1]; i += 2;
+        for (let k = 0; k < n; k++, i += 4) answers.push({ u: [b[i] / 255, b[i + 1] / 255, b[i + 2] / 255], y: b[i + 3] & 1 ? 1 : -1, love: !!(b[i + 3] & 2), z: b[i + 3] & 4 ? 1 : 0, r, b: base });
+      }
+      return { name, answers, picky: b[1] };
+    }
+    // Earlier link formats. v1: yellows only. v2: adds a mode byte. v3: adds pickiness. Yellow coordinates are converted.
+    const at = b[0] === 3 ? 3 : b[0] === 2 ? 2 : b[0] === 1 ? 1 : -1;
     if (at < 0 || (b.length - at - 1 - b[at]) % 4) return null;
-    const name = new TextDecoder().decode(b.slice(at + 1, at + 1 + b[at])), answers = [];
-    for (let i = at + 1 + b[at]; i < b.length; i += 4)
-      answers.push({ u: [b[i] / 255, b[i + 1] / 255, b[i + 2] / 255], y: b[i + 3] & 1 ? 1 : -1, love: !!(b[i + 3] & 2), r: Math.floor(answers.length / PER) });
+    const yellow = b[0] === 1 || b[1] === 1, name = dec.decode(b.slice(at + 1, at + 1 + b[at]));
+    for (let i = at + 1 + b[at]; i < b.length; i += 4) {
+      const u = [b[i] / 255, b[i + 1] / 255, b[i + 2] / 255];
+      answers.push({ u: yellow ? yellowToAll(u) : u, y: b[i + 3] & 1 ? 1 : -1, love: !!(b[i + 3] & 2), r: Math.floor(answers.length / PER) });
+    }
     return { name, answers, picky: b[0] === 3 ? b[2] : 10 };
   } catch (e) { return null; }
 }
 let ownState = null, ownReport = false;
 function createReport() {
   if (state.round.some(p => p.on)) { lastDone = -1e9; finishRound(); }   // count picks made in the set on screen
-  if (!state.answers.some(a => a.y > 0)) { $("doneMsg").textContent = "Pick at least one " + SP.one + " and press Continue first, so there is something to report."; return; }
+  if (!state.answers.some(a => a.y > 0)) { $("doneMsg").textContent = "Choose at least one colour and press Continue first, so there is something to report."; return; }
   ownReport = true; location.hash = "r=" + encodeReport($("who").value.trim());
 }
 function syncReport() { // show the report when the address carries one, otherwise the picker
-  const lm = linkMode(); if (lm && lm !== MODE) { location.reload(); return; }   // a link from the other mode: start in that mode
   const m = location.hash.match(/^#r=([\w-]+)$/), d = m && decodeReport(m[1]);
   if (!d) {
-    if (reportMode) { reportMode = false; state = ownState; try { localStorage.setItem("my-colour-mode", MODE); } catch (e) {} fit(state.answers); document.body.classList.remove("report"); renderStage(); renderMap(); }
+    if (reportMode) {
+      reportMode = false; state = ownState; view = VIEWS.find(v => v.id === state.zoom) || VIEWS[0];
+      fit(state.answers); document.body.classList.remove("report"); applyView(); renderStage(); renderMap();
+    }
     return;
   }
   if (!reportMode) ownState = state;
-  reportMode = true; state = { answers: d.answers, rounds: Math.ceil(d.answers.length / PER), round: [], picky: d.picky };
-  fit(state.answers); document.body.classList.add("report"); renderMap(); renderReport(d.name); window.scrollTo(0, 0);
+  reportMode = true; state = { answers: d.answers, rounds: d.answers.reduce((m, a) => Math.max(m, a.r + 1), 0), round: [], picky: d.picky, zoom: "all" };
+  view = VIEWS[0]; fit(state.answers); document.body.classList.add("report"); applyView(); renderMap(); renderReport(d.name); window.scrollTo(0, 0);
 }
-function renderReport(name) {
+function renderReport(name) { // always describes the whole shape, whichever view the map is zoomed to
   repName = name;
-  if (blobStale) buildBlob();
-  const sureOnes = blob.filter(b => b.sure > 0.6), pool = sureOnes.length ? sureOnes : blob, hero = fav || topCol;
-  if (!hero) { $("repBody").innerHTML = "<h3>No ${SP.noun} picked yet</h3><p class='sub'>This report has no colours in it.</p>"; return; }
-  // Palette: up to 8 of your yellows chosen to be as different from each other as possible, ordered orange to green.
+  const whole = blobFor(VIEWS[0]), all = whole.blob;
+  const sureOnes = all.filter(b => b.sure > 0.6), pool = sureOnes.length ? sureOnes : all, hero = whole.fav || whole.top;
+  if (!hero) { $("repBody").innerHTML = "<h3>No colours chosen yet</h3><p class='sub'>This report has no colours in it.</p>"; return; }
+  // Palette: up to 8 of your colours chosen to be as different from each other as possible, ordered around the wheel.
   const dist = (a, b) => dist2(a.u, b.u);
   const pal = [pool.find(b => b.col === hero) || pool[0]];
   while (pal.length < Math.min(8, pool.length)) {
@@ -757,27 +823,22 @@ function renderReport(name) {
     if (bd <= 0) break; pal.push(best);
   }
   pal.sort((a, b) => a.u[0] - b.u[0] || b.u[2] - a.u[2]);
-  const mean = d => pool.reduce((t, b) => t + b.u[d], 0) / pool.length, hue = H0 + mean(0) * (H1 - H0), light = L0 + mean(2) * (L1 - L0);
-  let hueWord;
-  if (WRAP) { // name the hue families that hold at least 15% of your colours, biggest first
-    const FAM = [[15, "red"], [45, "orange"], [80, "yellow"], [115, "green"], [170, "teal"], [220, "blue"], [280, "purple"], [320, "pink"]], n = {};
-    for (const b of pool) { const hd = b.u[0] * 360, f = (FAM.filter(x => x[0] <= hd).pop() || FAM[7])[1]; n[f] = (n[f] || 0) + 1; }
-    const top3 = Object.keys(n).filter(f => n[f] >= 0.15 * pool.length).sort((a, b) => n[b] - n[a]).slice(0, 3);
-    hueWord = top3.length ? top3.join(" and ") : "mixed";
-  } else hueWord = hue < 80 ? "orange-leaning" : hue < 95 ? "golden" : hue < 113 ? "lemon" : "green-leaning";
-  const words = [hueWord, mean(1) > 0.72 ? "vivid" : mean(1) > 0.42 ? "soft" : "muted",
-                 WRAP ? (light < 0.5 ? "deep" : light < 0.75 ? "medium" : "light") : (mean(2) < 0.33 ? "deep" : mean(2) < 0.7 ? "medium-light" : "light")];
-  const stars = state.answers.filter(a => a.love).length, picked = state.answers.filter(a => a.y > 0).length;
+  const mean = d => pool.reduce((t, b) => t + b.u[d], 0) / pool.length, light = L0 + mean(2) * (L1 - L0);
+  // Name the families that hold at least 15% of your colours, biggest first.
+  const n = {};
+  for (const b of pool) { const f = (VIEWS.slice(1).find(v => inView(b.u, v)) || { label: "Pink" }).label.toLowerCase(); n[f] = (n[f] || 0) + 1; }
+  const top3 = Object.keys(n).filter(f => n[f] >= 0.15 * pool.length).sort((a, b) => n[b] - n[a]).slice(0, 3);
+  const words = [top3.length ? top3.join(" and ") : "mixed", mean(1) > 0.72 ? "vivid" : mean(1) > 0.42 ? "soft" : "muted", light < 0.5 ? "deep" : light < 0.75 ? "medium" : "light"];
+  const stars = state.answers.filter(a => a.love).length, pickedN = state.answers.filter(a => a.y > 0).length;
   const link = location.href, local = /^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]))/.test(link);
   $("repBody").innerHTML = `
-    <h3>${name ? esc(name) + "’s" : "My"} ${SP.noun === "colours" ? "colours" : SP.one}</h3>
-    <p class="sub">${RANK ? `The top ${state.picky || 10}% of all ${SP.noun}, by preference: mostly ${words.join(", ")}.`
-                          : `Mostly ${words.join(", ")} ${SP.noun}: ${(100 * blob.length / CELLS).toFixed(1)}% of all the ${SP.noun} there are.`}
-      Based on ${picked} ${RANK ? "favourites" : "picked"} and ${stars} starred out of ${state.answers.length} swatches.</p>
+    <h3>${name ? esc(name) + "’s" : "My"} colours</h3>
+    <p class="sub">The top ${state.picky || 10}% of all colours, by preference: mostly ${words.join(", ")}.
+      Based on ${pickedN} favourites and ${stars} starred out of ${state.answers.length} swatches.</p>
     <div class="repstage">
       <div class="hero"><i style="background:${hero}"></i>
-        <div><b>${fav ? "Favourite" : "Centre of the range"}</b><code>${hero}</code>
-        ${fav ? "The " + SP.one + " closest to the ones starred." : "No swatches were starred, so this is the " + SP.one + (RANK ? " the answers point to most strongly." : " most surely inside the boundary.")}</div></div>
+        <div><b>${whole.fav ? "Favourite" : "Strongest preference"}</b><code>${hero}</code>
+        ${whole.fav ? "The colour closest to the ones starred." : "No swatches were starred, so this is the colour the answers point to most strongly."}</div></div>
       <div class="pal">${pal.map(b => `<div><i style="background:${b.col}"></i><code>${b.col}</code>${b.core ? " ★" : ""}</div>`).join("")}</div>
     </div>
     <div class="share">
@@ -798,7 +859,7 @@ $("mkReport").onclick = createReport;
 window.addEventListener("hashchange", syncReport);
 
 // Keys follow the layout: controls on the left of the page use the left hand, controls on the right use the right hand.
-// Strongest fingers first (index, middle, ring, then pinky).
+// Strongest fingers first (index, middle, ring, then pinky). Number keys 1-8 choose the view, in the header's order.
 document.addEventListener("keydown", e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.tagName === "INPUT" && e.target.type === "text") return;   // typing a name must not trigger shortcuts
@@ -807,18 +868,21 @@ document.addEventListener("keydown", e => {
   const take = () => { e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); };
   if (k === "g" || k === "h") { take(); $("L").value = Math.min(1, Math.max(0, sliceZ() + (k === "h" ? 0.05 : -0.05))); renderMap(); }
   else if (k === "y") { take(); setView(!show3d); }
-  else if (RANK && (k === "o" || k === "l")) { take(); setPicky((state.picky || 10) + (k === "o" ? 1 : -1)); }
+  else if (k === "o" || k === "l") { take(); setPicky((state.picky || 10) + (k === "o" ? 1 : -1)); }
   else if (k === "n") { take(); toggleMap(); }
+  else if (k >= "1" && k <= "8" && k.length === 1) { take(); setZoom(VIEWS[+k - 1].id); }
   else if (reportMode) return;
   else if (i >= 0) { take(); toggle(i); }
-  else if ((k === "*" || k === "8") && lastIdx !== null) { take(); toggleLove(lastIdx); }
+  else if (k === "*" && lastIdx !== null) { take(); toggleLove(lastIdx); }
   else if (k === " " || k === "enter") { take(); finishRound(); }
   else if (k === "b") { take(); undo(); }
   else if (k === "t") { take(); createReport(); }
 });
 
+view = VIEWS.find(v => v.id === state.zoom) || VIEWS[0];
 fit(state.answers);
-renderStage(); renderMap(); requestAnimationFrame(frame); syncReport();
+if (!state.round) { state.round = pickBatch(); save(); }   // answers carried over from the earlier version: draw the first set from them
+applyView(); renderStage(); renderMap(); requestAnimationFrame(frame); syncReport();
 </script>
 </body>
 </html>
