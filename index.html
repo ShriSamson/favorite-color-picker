@@ -146,7 +146,7 @@
         <div class="ax"><span id="axL"></span><span id="axM"></span><span id="axR"></span></div>
       </div>
       </div>
-      <div id="light">
+      <div id="light" class="hidden">
         <label for="L">Lightness</label>
         <input id="L" type="range" min="0" max="1" step="0.01" value="0.7">
         <span id="Lval"></span><kbd>G</kbd><kbd>H</kbd>
@@ -683,6 +683,7 @@ function setView(threeD) {
   show3d = threeD; dirty3 = true;
   $("view3d").classList.toggle("hidden", !threeD); $("spin").classList.toggle("hidden", !threeD);
   $("viewSlice").classList.toggle("hidden", threeD); $("sliceExtras").classList.toggle("hidden", threeD);
+  $("light").classList.toggle("hidden", threeD);   // the lightness slider belongs to the slice view only
   $("tab3d").setAttribute("aria-pressed", threeD); $("tabSlice").setAttribute("aria-pressed", !threeD);
 }
 $("tab3d").onclick = () => setView(true); $("tabSlice").onclick = () => setView(false);
