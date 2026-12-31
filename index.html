@@ -515,7 +515,8 @@ const verdict = u => {
   const s = predict(u).score, p = Math.round(100 * phi(s));
   const star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
   if (RANK) return s > BAND ? { text: star + "in your top " + (state.picky || 10) + "%", yes: true } : s < -BAND ? { text: "outside", yes: false } : { text: "on the edge", yes: false };
-  return s > BAND ? { text: star + "mine " + p + "%", yes: true } : s < -BAND ? { text: "not mine", yes: false } : { text: "unsure " + p + "%", yes: false };
+  // Just the chance it is yours; the bold styling marks the ones inside, and "unsure" marks the ones near the edge.
+  return s > BAND ? { text: star + p + "%", yes: true } : s < -BAND ? { text: p + "%", yes: false } : { text: "unsure " + p + "%", yes: false };
 };
 
 const REFS = (WRAP
