@@ -750,8 +750,8 @@ VIEWS.forEach((v, i) => {
   b.innerHTML = v.label + "<kbd>" + (i + 1) + "</kbd>"; b.onclick = () => { setZoom(v.id); b.blur(); };
   $("modes").appendChild(b);
 });
-$("reset").onclick = () => { if (confirm("Clear all your answers, in every colour, and start over?")) {
-  state = fresh(); view = VIEWS[0]; fit([]); save(); applyView(); renderStage(); renderMap(); } };
+$("reset").onclick = () => { // clears every answer, in every colour, straight away
+  state = fresh(); view = VIEWS[0]; fit([]); save(); applyView(); renderStage(); renderMap(); $("reset").blur(); };
 
 /* ---------- Report: the answers travel inside the link, so no server or account is needed ---------- */
 const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
