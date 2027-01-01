@@ -383,10 +383,13 @@ const PROBES = (() => { let a = 12345; const r = () => { a |= 0; a = a + 0x6D2B7
 
 const gauss = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) * 1.73;
 // Each set is a deliberate mix, so there is always something to pick and something to leave:
-//   LIKELY slots favor colors you would probably choose (information + JOY x chance it is inside your boundary)
-//   the rest go where an answer moves the boundary most: on the edge, or somewhere not yet explored
+//   likely slots favor colors you would probably choose (information + JOY x chance it is inside your boundary)
+//   the rest go where an answer moves the boundary most: on the edge, or somewhere not yet explored,
+//   still leaning (EDGE_JOY) toward the side of the edge you are more likely to enjoy
+// The share of likely slots grows set by set, so the sets close in on colors you like.
 // All twelve come from the current view's hue range.
-const LIKELY = 5, JOY = 3;
+const LIKELY_MIN = 6, LIKELY_MAX = 10, RAMP = 1, JOY = 3, EDGE_JOY = 1, AIM = 3, TIGHT = 0.4, TIGHT_BY = 8;   // AIM: likely slots aim at your top AIM% of colors
+const likelySlots = () => Math.min(LIKELY_MAX, LIKELY_MIN + Math.floor(state.rounds / RAMP));
 function pickBatch() {
   const cands = Array.from({ length: 600 }, () => [ux(Math.random()), Math.random(), Math.random()]);
   for (const a of state.answers.filter(a => a.y > 0 && inView(a.u)).slice(-30))   // extra candidates near colors already picked
@@ -394,13 +397,16 @@ function pickBatch() {
       const c = a.u.map((v, d) => { const t = v + gauss() * (isAll() ? LEN[d] : FINE[d] * 2); return d === 0 ? ((t % 1) + 1) % 1 : clamp01(t); });
       if (inView(c)) cands.push(c);
     }
-  const preds = cands.map(predict), anyLikely = preds.some(p => p.score > 0.25), chosen = [];
+  const preds = cands.map(predict), anyLikely = preds.some(p => p.score > 0.25), chosen = [], LIKELY = likelySlots();
+  const spread = 1 - (1 - TIGHT) * Math.min(1, state.rounds / TIGHT_BY);   // swatches may sit closer together as the sets close in
+  const apart = (isAll() ? LEN : FINE.map(f => f * 2.2)).map(f => f * spread);
+  const aim = gp.sorted ? Math.max(0, gp.sorted[Math.min(CELLS - 1, Math.floor((1 - AIM / 100) * CELLS))] - gp.tau) : 0;   // how far the aim sits above the boundary
   for (let slot = 0; slot < PER; slot++) {
     let best = 0, bestScore = -Infinity;
     cands.forEach((u, i) => {
       const p = preds[i];
-      let near = 0; for (const c of chosen) near = Math.max(near, Math.exp(-1.4 * dist2(u, c, isAll() ? LEN : FINE.map(f => f * 2.2))));   // keep the set's swatches distinct
-      const sc = 1.96 * Math.sqrt(p.v) - Math.abs(p.mu) + (slot < LIKELY ? JOY * phi(p.score) : 0)
+      let near = 0; for (const c of chosen) near = Math.max(near, Math.exp(-1.4 * dist2(u, c, apart)));   // keep the set's swatches distinct
+      const sc = 1.96 * Math.sqrt(p.v) - Math.abs(p.mu) + (slot < LIKELY ? JOY * phi((p.mu - aim) / Math.sqrt(p.v + 0.05)) : EDGE_JOY * phi(p.score))
                + (anyLikely ? 0 : 0.4 * u[1]) - 2.5 * near;              // nothing likely yet: lean toward vivid colors
       if (sc > bestScore) { bestScore = sc; best = i; }
     });
@@ -463,7 +469,7 @@ function undo() { // bring back the previous set with its picks
   fit(state.answers); save(); renderStage(); renderMap();
 }
 function renderStatus() {
-  if (!state.rounds) { $("status").textContent = "Each set shows 12 " + view.noun + ". Later sets close in on your edge."; return; }
+  if (!state.rounds) { $("status").textContent = "Each set shows 12 " + view.noun + ". Later sets close in on the ones you like."; return; }
   let undecided = 0, mine = 0;
   for (const u of PROBES) { const s = predict(u).score; if (Math.abs(s) < BAND) undecided++; else if (s > 0) mine++; }
   // Sharpness compares the unsure band to the region itself, so a small region can't look finished early.
@@ -471,7 +477,7 @@ function renderStatus() {
   const msg = !mine ? "Still finding out where your favorites sit. Keep choosing the best of each set."
             : sharp > 0.45 ? "The boundary is stable. Stop here, keep going to sharpen it, or zoom into one color to refine it."
             : sharp > 0.25 ? "Getting close: the edge is roughed in and being tightened."
-            : "Found your region; the sets now mix likely picks with colors on its edge.";
+            : "Found your region; each set now shows more colors near your picks, plus a few on its edge.";
   $("status").innerHTML = `<div id="bar"><i style="width:${Math.round(100 * sharp)}%"></i></div>` +
     `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp<br>${msg}`;
 }
