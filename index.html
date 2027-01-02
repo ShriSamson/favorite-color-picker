@@ -377,13 +377,13 @@ const save = () => { if (reportMode) return; try { localStorage.setItem(KEY, JSO
 function layout(us) { // columns run along the hue range, each column lightest at the top, so neighbors are easy to compare
   const byHue = us.slice().sort((a, b) => a[0] - b[0]), out = new Array(PER);
   for (let c = 0; c < COLS; c++)
-    byHue.slice(c * ROWS, (c + 1) * ROWS).sort((a, b) => b[2] - a[2]).forEach((u, r) => { out[r * COLS + c] = { u, on: false }; });
+    byHue.slice(c * ROWS, (c + 1) * ROWS).sort((a, b) => b[2] - a[2]).forEach((u, r) => { out[r * COLS + c] = { u, on: false, k: u.k | 0 }; });
   return out;
 }
-function makeSeed(v = view) { // very first set: spread across the view's hues, mostly vivid, skipping the darkest and palest
-  const us = [];
-  if (isAll(v)) for (let i = 0; i < PER; i++)   // one swatch per twelfth of the wheel
-    us.push([(i + Math.random()) / PER, 0.6 + 0.4 * Math.random(), 0.2 + 0.6 * Math.random()]);
+function makeSeed(v = view) { // very first set: spread across the view's hues, mostly vivid
+  const us = [], off = Math.floor(Math.random() * 3);
+  if (isAll(v)) for (let i = 0; i < PER; i++)   // one swatch per twelfth of the wheel, taking turns at dark, mid and light
+    us.push([(i + Math.random()) / PER, 0.6 + 0.4 * Math.random(), 0.1 + 0.8 * ((i + off) % 3 + Math.random()) / 3]);
   else for (let i = 0; i < COLS; i++) for (let j = 0; j < ROWS; j++)
     us.push([ux((i + Math.random()) / COLS, v), 0.55 + 0.45 * Math.random(), 0.15 + 0.7 * (j + Math.random()) / ROWS]);
   return layout(us);
@@ -394,14 +394,17 @@ const PROBES = (() => { let a = 12345; const r = () => { a |= 0; a = a + 0x6D2B7
   return Array.from({ length: 1500 }, () => [r(), r(), r()]); })();
 
 const gauss = () => (Math.random() + Math.random() + Math.random() + Math.random() - 2) * 1.73;
-// Each set is a deliberate mix, so there is always something to pick and something to leave:
-//   likely slots favor colors you would probably choose (information + JOY x chance it is inside your boundary)
-//   the rest go where an answer moves the boundary most: on the edge, or somewhere not yet explored,
-//   still leaning (EDGE_JOY) toward the side of the edge you are more likely to enjoy
-// The share of likely slots grows set by set, so the sets close in on colors you like.
+// Each set is a deliberate mix of three kinds of swatch, in the spirit of a multi-armed bandit:
+//   exploit: colors you would probably choose (JOY x the chance it is in your top AIM%), so the sets close in on your taste
+//   edge:    colors on the boundary of the shape, where an answer moves the boundary most
+//   probe:   colors far from the shape, chosen by optimism (estimate + PROBE_K x uncertainty): never-asked regions
+//            come first, and regions you have turned down are only re-checked now and then. These are quick to reject.
+// In All, probes first make sure every part of the wheel (CELL_H hue sectors x 3 lightness bands) has been seen once.
 // All twelve come from the current view's hue range.
-const LIKELY_MIN = 6, LIKELY_MAX = 10, RAMP = 1, JOY = 3, EDGE_JOY = 1, AIM = 3, TIGHT = 0.4, TIGHT_BY = 8;   // AIM: likely slots aim at your top AIM% of colors
-const likelySlots = () => Math.min(LIKELY_MAX, LIKELY_MIN + Math.floor(state.rounds / RAMP));
+const EDGE = 2, JOY = 3, EDGE_JOY = 1, AIM = 3, TIGHT = 0.4, TIGHT_BY = 8, PROBE_K = 2, CHASE = 2, CELL_H = 8;
+// A fairly vivid color from the middle of its lightness band: the best first sample of a part of the wheel.
+const typical = u => u[1] > 0.45 && u[1] < 0.95 && Math.abs((u[2] * 3) % 1 - 0.5) < 0.3;
+const cellOf = u => Math.min(CELL_H - 1, Math.floor(u[0] * CELL_H)) * 3 + Math.min(2, Math.floor(u[2] * 3));
 function pickBatch() {
   const cands = Array.from({ length: 600 }, () => [ux(Math.random()), Math.random(), Math.random()]);
   for (const a of state.answers.filter(a => a.y > 0 && inView(a.u)).slice(-30))   // extra candidates near colors already picked
@@ -409,20 +412,33 @@ function pickBatch() {
       const c = a.u.map((v, d) => { const t = v + gauss() * (isAll() ? LEN[d] : FINE[d] * 2); return d === 0 ? ((t % 1) + 1) % 1 : clamp01(t); });
       if (inView(c)) cands.push(c);
     }
-  const preds = cands.map(u => predict(u, false)), anyLikely = preds.some(p => p.score > 0.25), chosen = [], LIKELY = likelySlots();
+  const preds = cands.map(u => { const p = predict(u, false); p.far = nearK < GATE0; return p; });   // far: no pick anywhere near
+  const anyLikely = preds.some(p => p.score > 0.25), chosen = [];
+  const seen = new Set(isAll() ? state.answers.map(a => cellOf(a.u)) : []), unseen = isAll() && seen.size < CELL_H * 3;
+  // Probes: 4 while parts of the wheel are still unseen, then 3, then 2 once eight sets are done. Never none.
+  const PROBES_N = unseen ? 4 : state.rounds < 8 ? 3 : 2, LIKELY = PER - EDGE - PROBES_N;
+  // A probe you picked last set is a surprise worth chasing: pull some exploit slots toward it.
+  const finds = state.answers.filter(a => a.r === state.rounds - 1 && a.k && a.y > 0).map(a => a.u);
   const spread = 1 - (1 - TIGHT) * Math.min(1, state.rounds / TIGHT_BY);   // swatches may sit closer together as the sets close in
-  const apart = (isAll() ? LEN : FINE.map(f => f * 2.2)).map(f => f * spread);
+  const apart = (isAll() ? LEN : FINE.map(f => f * 2.2)).map(f => f * spread), wide = isAll() ? LEN : FINE.map(f => f * 2.2);
   const aim = gp.sorted ? Math.max(0, gp.sorted[Math.min(CELLS - 1, Math.floor((1 - AIM / 100) * CELLS))] - gp.tau) : 0;   // how far the aim sits above the boundary
   for (let slot = 0; slot < PER; slot++) {
+    const role = slot < LIKELY ? 0 : slot < LIKELY + EDGE ? 1 : 2;
     let best = 0, bestScore = -Infinity;
     cands.forEach((u, i) => {
-      const p = preds[i];
-      let near = 0; for (const c of chosen) near = Math.max(near, Math.exp(-1.4 * dist2(u, c, apart)));   // keep the set's swatches distinct
-      const sc = 1.96 * Math.sqrt(p.v) - Math.abs(p.mu) + (slot < LIKELY ? JOY * phi((p.mu - aim) / Math.sqrt(p.v + 0.05)) : EDGE_JOY * phi(p.score))
-               + (anyLikely ? 0 : 0.4 * u[1]) - 2.5 * near;              // nothing likely yet: lean toward vivid colors
+      const p = preds[i], sd = Math.sqrt(p.v);
+      let near = 0; for (const c of chosen) near = Math.max(near, Math.exp(-1.4 * dist2(u, c, role === 2 ? wide : apart)));   // keep the set's swatches distinct
+      let sc = -2.5 * near;
+      if (role === 2) sc += p.mu + PROBE_K * sd - (p.far ? 0 : 3) + (unseen && !seen.has(cellOf(u)) ? (typical(u) ? 4 : 2) : 0);
+      else {
+        sc += 1.96 * sd - Math.abs(p.mu) + (anyLikely ? 0 : 0.4 * u[1]);   // nothing likely yet: lean toward vivid colors
+        if (role === 0) { sc += JOY * phi((p.mu - aim) / Math.sqrt(p.v + 0.05)); for (const f of finds) sc += CHASE * Math.exp(-0.5 * dist2(u, f, wide)); }
+        else sc += EDGE_JOY * phi(p.score) - (anyLikely && p.far ? 3 : 0);   // edge slots stay by the shape; far colors are the probes' job
+      }
       if (sc > bestScore) { bestScore = sc; best = i; }
     });
-    chosen.push(cands[best]);
+    const u = cands[best]; if (role === 2) u.k = 1;
+    chosen.push(u); seen.add(cellOf(u));
   }
   return layout(chosen);
 }
@@ -466,7 +482,7 @@ function finishRound() {
   const now = performance.now(); if (now - lastDone < 300) return; lastDone = now;   // ignore a doubled key or click
   // What the model expected of this set, on average, before seeing your answer to it.
   const base = state.round.reduce((t, p) => t + modelMu(p.u), 0) / state.round.length;
-  state.round.forEach(p => state.answers.push({ u: p.u, y: p.on ? 1 : -1, love: !!p.love, r: state.rounds, b: base, z: isAll() ? 0 : 1 }));
+  state.round.forEach(p => state.answers.push({ u: p.u, y: p.on ? 1 : -1, love: !!p.love, r: state.rounds, b: base, z: isAll() ? 0 : 1, k: p.k | 0 }));
   lastIdx = null;
   state.rounds++; fit(state.answers); state.round = pickBatch(); save(); renderStage(); renderMap();
 }
@@ -475,7 +491,7 @@ function undo() { // bring back the previous set with its picks
   state.rounds--;
   const back = state.answers.filter(a => a.r === state.rounds);
   if (!back.length) { state.rounds++; return; }
-  state.round = back.map(a => ({ u: a.u, on: a.y > 0, love: !!a.love }));
+  state.round = back.map(a => ({ u: a.u, on: a.y > 0, love: !!a.love, k: a.k | 0 }));
   lastIdx = null;
   state.answers = state.answers.filter(a => a.r !== state.rounds);
   fit(state.answers); save(); renderStage(); renderMap();
@@ -489,7 +505,7 @@ function renderStatus() {
   const msg = !mine ? "Still finding out where your favorites sit. Keep choosing the best of each set."
             : sharp > 0.45 ? "The boundary is stable. Stop here, keep going to sharpen it, or zoom into one color to refine it."
             : sharp > 0.25 ? "Getting close: the edge is roughed in and being tightened."
-            : "Found your region; each set now shows more colors near your picks, plus a few on its edge.";
+            : "Found your region; each set is mostly colors near your picks, a couple on its edge, and a few from elsewhere to check.";
   $("status").innerHTML = `<div id="bar"><i style="width:${Math.round(100 * sharp)}%"></i></div>` +
     `${state.rounds} sets done · edge ${Math.round(100 * sharp)}% sharp<br>${msg}`;
 }
@@ -567,7 +583,9 @@ function renderMap() {
 const verdict = u => {
   if (!state.answers.length) return { text: "—", yes: false };
   // Where the color ranks among all colors by your preference; bold when it is in your top TOP%.
-  const x = Math.max(1, Math.round(100 * (1 - rankOf(rawMu(u))))), star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
+  const p = predict(u);
+  if (p.mu < 0 && p.v > 0.7) return { text: "not asked yet", yes: false };   // no swatch near it has been shown
+  const x = Math.max(1, Math.round(100 * (1 - rankOf(p.mu + gp.tau)))), star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
   return { text: x <= 50 ? star + "top " + x + "%" : "lower half", yes: x <= TOP };
 };
 
