@@ -156,7 +156,7 @@
       <div id="readout">Hover the map for a color and its verdict.</div>
       <p class="hint" style="margin:8px 0 0">The dots are swatches you picked, placed where their color sits on this map. Only those near this lightness are shown.</p>
       <div class="legend">
-        <span><svg width="22" height="10"><line x1="0" y1="5" x2="22" y2="5" stroke="#fff" stroke-width="5"/><line x1="0" y1="5" x2="22" y2="5" stroke="#111" stroke-width="2.5"/></svg>edge of your top 10%</span>
+        <span><svg width="22" height="10"><line x1="0" y1="5" x2="22" y2="5" stroke="#fff" stroke-width="5"/><line x1="0" y1="5" x2="22" y2="5" stroke="#111" stroke-width="2.5"/></svg>edge of the colors you'd pick</span>
         <span><svg width="22" height="10"><line x1="0" y1="5" x2="22" y2="5" stroke="#111" stroke-width="5"/><line x1="0" y1="5" x2="22" y2="5" stroke="#fff" stroke-width="2.5"/></svg>loved core</span>
         <span><svg width="22" height="10"><line x1="0" y1="5" x2="22" y2="5" stroke="#111" stroke-width="1.5" stroke-dasharray="4 3"/></svg>still unsure between these</span>
         <span><svg width="12" height="12"><circle cx="6" cy="6" r="4" fill="#111" stroke="#fff" stroke-width="1.5"/></svg>swatch you picked</span>
@@ -295,10 +295,11 @@ function fit(answers) {
          pick: answers.map(a => a.y > 0), anyLove: answers.some(a => a.love), anyPick: answers.some(a => a.y > 0), tau: 0, mu0: null };
   setTau();
 }
-// Reference level: the top TOP% of ALL colors by preference. Nothing on screen is cut off at it any more (the 3D
-// shape fades by rank instead), but it is what "the edge" means when choosing questions, for the line in the slice
-// view, and for the report's palette. It is measured over the whole space, so every view shares it.
-const TOP = 10;
+// Reference level: "the edge" of the colors you would pick. Nothing on screen is cut off at it (the 3D shape fades
+// instead), but it is what the edge means when choosing questions, for the line in the slice view, and for the
+// report's palette. It is measured over the whole space, so every view shares it.
+const TOP = 10, SHARE_MIN = 0.01, SHARE_MAX = 0.25;
+const GAP_AT = 0.3, PICK_W = 2;   // missing a color you picked costs this many times more than including one you passed over
 const AH = 48, AS = 12, AL = 24, CELLS = AH * AS * AL;
 function setTau() {
   gp.tau = 0; blobStale = true;
@@ -309,8 +310,27 @@ function setTau() {
       gp.mu0[(i * AS + j) * AL + k] = predictMu([(i + 0.5) / AH, (j + 0.5) / AS, (k + 0.5) / AL]);
   }
   gp.sorted = Float64Array.from(gp.mu0).sort();
-  // The top TOP% of all colors, but never lower than FLOOR: if you like fewer colors than that, the shape stays small.
-  gp.tau = Math.max(FLOOR, gp.sorted[Math.min(CELLS - 1, Math.floor((1 - TOP / 100) * CELLS))]);
+  const at = f => gp.sorted[Math.min(CELLS - 1, Math.floor(f * CELLS))];
+  // Where the boundary sits. It follows your own answers: the level that best separates the swatches you picked from
+  // the ones you passed over, so a narrow taste gets a small shape and a broad taste a large one (kept between
+  // SHARE_MIN and SHARE_MAX of all colors). Until there are enough answers it is simply the top TOP%.
+  let tau = at(1 - TOP / 100);
+  const lv = gp.X.map((x, i) => [predictMu(x), gp.pick[i]]).sort((a, b) => a[0] - b[0]), nP = lv.filter(v => v[1]).length, nN = lv.length - nP;
+  if (nP >= 5 && nN >= 5) {
+    let below = 0, belowP = 0, best = -1;
+    for (let i = 0; i < lv.length - 1; i++) {   // cut between i and i+1: picked above, passed-over below
+      if (lv[i][1]) belowP++; else below++;
+      const sc = below / nN + PICK_W * (nP - belowP) / nP;
+      if (sc > best) { best = sc; tau = (lv[i][0] + lv[i + 1][0]) / 2; }
+    }
+    // Picked swatches usually sit well above passed-over ones, with an empty gap between. Colors lying between two
+    // picks dip into that gap, so put the boundary in its lower part rather than the middle.
+    const pks = lv.filter(v => v[1]), nos = lv.filter(v => !v[1]), lowPick = pks[Math.floor(0.1 * nP)][0], highPass = nos[Math.floor(0.9 * nN)][0];
+    if (lowPick > highPass) tau = Math.min(tau, highPass + GAP_AT * (lowPick - highPass));
+    tau = Math.min(at(1 - SHARE_MIN), Math.max(at(1 - SHARE_MAX), tau));
+  }
+  gp.tau = Math.max(FLOOR, tau);
+  gp.edgeRank = rankOf(gp.tau); gp.share = 1 - gp.edgeRank;   // share of all colors inside the boundary
 }
 // Where a preference level ranks among all colors: 0 = your least liked, 1 = your most liked.
 function rankOf(raw) {
@@ -421,7 +441,8 @@ function pickBatch() {
   const finds = state.answers.filter(a => a.r === state.rounds - 1 && a.k && a.y > 0).map(a => a.u);
   const spread = 1 - (1 - TIGHT) * Math.min(1, state.rounds / TIGHT_BY);   // swatches may sit closer together as the sets close in
   const apart = (isAll() ? LEN : FINE.map(f => f * 2.2)).map(f => f * spread), wide = isAll() ? LEN : FINE.map(f => f * 2.2);
-  const aim = gp.sorted ? Math.max(0, gp.sorted[Math.min(CELLS - 1, Math.floor((1 - AIM / 100) * CELLS))] - gp.tau) : 0;   // how far the aim sits above the boundary
+  const aimPct = Math.min(AIM, 50 * (gp.share || 1));   // for a narrow taste, aim at the better half of the shape
+  const aim = gp.sorted ? Math.max(0, gp.sorted[Math.min(CELLS - 1, Math.floor((1 - aimPct / 100) * CELLS))] - gp.tau) : 0;   // how far the aim sits above the boundary
   for (let slot = 0; slot < PER; slot++) {
     const role = slot < LIKELY ? 0 : slot < LIKELY + EDGE ? 1 : 2;
     let best = 0, bestScore = -Infinity;
@@ -582,11 +603,11 @@ function renderMap() {
 }
 const verdict = u => {
   if (!state.answers.length) return { text: "—", yes: false };
-  // Where the color ranks among all colors by your preference; bold when it is in your top TOP%.
+  // Where the color ranks among all colors by your preference; bold when it is inside your boundary.
   const p = predict(u);
   if (p.mu < 0 && p.v > 0.7) return { text: "not asked yet", yes: false };   // no swatch near it has been shown
   const x = Math.max(1, Math.round(100 * (1 - rankOf(p.mu + gp.tau)))), star = gp.anyLove && coreMu(u) > 0 ? "★ " : "";
-  return { text: x <= 50 ? star + "top " + x + "%" : "lower half", yes: x <= TOP };
+  return { text: x <= 50 ? star + "top " + x + "%" : "lower half", yes: p.mu >= 0 };
 };
 
 // Named colors. "All" shows the dozen marked true; a zoomed view shows whichever fall inside its hue range.
@@ -852,7 +873,7 @@ function syncReport() { // show the report when the address carries one, otherwi
 function renderReport(name) { // always describes the whole shape, whichever view the map is zoomed to
   repName = name;
   const whole = blobFor(VIEWS[0]), all = whole.blob;
-  const strong = all.filter(b => b.rank >= 1 - TOP / 100), pool = strong.length ? strong : all, hero = whole.fav || whole.top;
+  const strong = all.filter(b => b.rank >= gp.edgeRank), pool = strong.length ? strong : all, hero = whole.fav || whole.top;
   if (!hero) { $("repBody").innerHTML = "<h3>No colors chosen yet</h3><p class='sub'>This report has no colors in it.</p>"; return; }
   // Palette: up to 8 of your colors chosen to be as different from each other as possible, ordered around the wheel.
   const dist = (a, b) => dist2(a.u, b.u);
@@ -873,7 +894,7 @@ function renderReport(name) { // always describes the whole shape, whichever vie
   const link = location.href, local = /^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]))/.test(link);
   $("repBody").innerHTML = `
     <h3>${name ? esc(name) + "’s" : "My"} colors</h3>
-    <p class="sub">Strongest preferences (the top ${TOP}% of all colors): mostly ${words.join(", ")}.
+    <p class="sub">Strongest preferences (about ${Math.max(1, Math.round(100 * gp.share))}% of all colors): mostly ${words.join(", ")}.
       Based on ${pickedN} favorites and ${stars} starred out of ${state.answers.length} swatches.</p>
     <div class="repstage">
       <div class="hero"><i style="background:${hero}"></i>
